@@ -20,7 +20,7 @@ Battery reads what an Apple Watch writes to Apple Health and shows how much ener
 
 - A 0 to 100 battery that sleep charges and stress and activity drain, with a forecast for bedtime.
 - Every page says what its number means today in two or three plain sentences.
-- Nothing leaves the phone unless you export it yourself.
+- Your iPhone calculates the scores. You choose what to share.
 
 ## How it works
 
@@ -32,9 +32,14 @@ Those three are the app's own formulas, and a Tuning screen in Settings changes 
 
 ## Privacy
 
-There is no account, no server and no analytics. The app asks once to read all Apple Health data, so a new measure can be added later without another prompt. It writes back only a weight or blood pressure reading you enter. Between launches it keeps a small file of computed daily results, not raw readings.
+Battery has no account, server or analytics. It asks to read a broad range of Apple Health data up front, including measures the screens don't use. You choose which types to allow. Battery writes back only the weight and blood pressure readings you enter.
 
-Settings › Export your data builds one JSON file on demand and hands it to the share sheet. You choose what it holds: Battery's own data, a year of Apple Health, or everything. The app keeps no copy.
+Battery saves daily results and widget data in two files on your iPhone. It asks iOS to exclude both from backups.
+
+- **Daily summaries** include your baselines and 62 days of results for battery, stress, sleep and steps.
+- **The widget snapshot** can include your latest heart rate and weight, today's battery curve, and last night's sleep times and stages. Battery replaces the previous snapshot when it updates, even if you haven't added a widget.
+
+**Settings › Export your data** creates a temporary JSON file. **Settings › Diagnostics › Export this day** shares one day as text. Both open the share sheet so you can choose a destination or cancel. [See what each export includes](docs/how-it-works.md#exports).
 
 ## Limits
 

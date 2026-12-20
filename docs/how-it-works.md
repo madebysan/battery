@@ -1,6 +1,6 @@
 # How Battery works
 
-Reference detail for the [README](../README.md): the pages, the three formulas, notifications, widgets and tests.
+This guide covers Battery's pages, formulas, notifications, widgets, exports and tests. See the [README](../README.md) for setup and privacy.
 
 ## Pages
 
@@ -30,6 +30,28 @@ Four, all optional and made on the phone: a morning note on your night and where
 ## Widgets
 
 Seven: Headline, Six tiles, Where it is heading, Battery and stress, Through the day (which changes at 11 AM and 6 PM), and two for the Lock Screen. Settings › Widget preview shows each with the current numbers.
+
+## What Battery saves on your iPhone
+
+Battery writes one file for its widgets in a folder shared by the app and its widget extension. It includes the headline, the six Today tiles, the battery curve and forecast, and any available sleep times and stages. The file can contain more than the widget you choose to display. Removing a widget from the Home Screen doesn't stop Battery from updating this file.
+
+The app keeps a separate file with your baselines and daily summaries of battery, stress, sleep and steps. It reads detailed samples from Apple Health when it refreshes. It also remembers your settings, when it first received the night's sleep data and when it last sent certain notifications.
+
+## Exports
+
+**Settings › Export your data** offers three choices. Each creates one JSON file.
+
+| Choice | What's in the file |
+| --- | --- |
+| Battery's data | Scores, readings and daily results for the 62 days Battery loads, plus your baselines and tuning settings. Weight entries and the weights shown in daily results stay within those dates. |
+| Apple Health, a year | Battery's data plus a year of daily Health summaries, sleep segments and workout records. This file can also include up to a year of individual weight entries. |
+| Apple Health, everything | The daily Health summaries, sleep segments and workout records go back as far as Battery can read. The file still includes 62 days of Battery results and up to a year of individual weight entries. |
+
+“Everything” refers to the date range. Both wider exports summarize measurements by day and report daily counts and durations for events. They omit some Health data, such as ECG recordings and workout routes. The `skipped` list names measures Battery couldn't process. A missing entry can also mean Battery had no readings it could access.
+
+Battery removes the temporary file when you dismiss the share sheet and checks for leftover exports the next time it starts. Any copy you save or send stays with the destination you chose.
+
+**Settings › Diagnostics › Export this day** opens the share sheet with plain text for the selected day. Each five-minute block includes the time, activity label, heart rate, stress and battery level where available.
 
 ## Tests
 

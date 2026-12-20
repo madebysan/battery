@@ -173,8 +173,10 @@ struct SleepView: View {
                          sentence: Reading.sleep(day, baselines: model.baselines, tuning: model.tuning),
                          accessory: AnyView(SleepStrip(sleep: sleep).stripEnds("Bed \(Fmt.time(sleep.bedtime))", "Woke \(Fmt.time(sleep.wake))")))
                 } else {
-                    Hero(label: "Sleep score", value: "–", verdict: "No sleep recorded",
-                         sentence: day.nightEstimated ? "No sleep reached Apple Health for this night. Battery used a typical night instead."
+                    let waiting = Summary.waitingForNight(day, baselines: model.baselines)
+                    Hero(label: "Sleep score", value: "–", verdict: waiting ? "" : "No sleep recorded",
+                         sentence: waiting ? "Waiting for last night's sleep. This may take a few minutes."
+                            : day.nightEstimated ? "No sleep reached Apple Health for this night. Battery used a typical night instead."
                             : "No sleep reached Apple Health for this night.")
                 }
 

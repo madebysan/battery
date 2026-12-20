@@ -283,3 +283,33 @@ private struct FittedSheet: ViewModifier {
 extension View {
     func fittedSheet() -> some View { modifier(FittedSheet()) }
 }
+
+// MARK: - Freshness
+
+/// When Apple Health was last read, and a way to read it again now.
+struct RefreshLine: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            Task { await model.refresh() }
+        } label: {
+            HStack(spacing: 6) {
+                if model.isRefreshing {
+                    ProgressView().controlSize(.small)
+                    Text("Reading Apple Health…")
+                } else {
+                    Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold))
+                    Text(model.lastRefresh.map { "Updated \(Fmt.time($0)) · Refresh" } ?? "Refresh")
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Glow.mute)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(RowPressStyle())
+        .disabled(model.isRefreshing)
+        .accessibilityHint("Reads Apple Health again")
+    }
+}

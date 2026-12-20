@@ -38,6 +38,8 @@ enum DemoData {
         case phoneOnly
         /// A blood pressure band that sends Apple Health one value a day, stamped noon, a day late.
         case dailyPressure
+        /// Just woken: the watch has not handed last night to the phone yet. The clock is held at 8:15 AM.
+        case nightPending
 
         static var requested: Persona {
             let args = ProcessInfo.processInfo.arguments
@@ -48,11 +50,21 @@ enum DemoData {
 
     static func make(days: Int = 62, now: Date = .now, calendar cal: Calendar = .current, persona: Persona) -> RawData {
         let shift: TimeInterval = 12 * 3600
-        var raw = make(days: days, now: persona == .daySleeper ? now.addingTimeInterval(shift) : now, calendar: cal)
+        let morning = cal.date(bySettingHour: 8, minute: 15, second: 0, of: now) ?? now
+        var raw = make(days: days, now: persona == .daySleeper ? now.addingTimeInterval(shift) : persona == .nightPending ? morning : now, calendar: cal)
         func asleep(_ date: Date) -> Bool { raw.sleep.contains { $0.stage.isAsleep && $0.start <= date && date < $0.end } }
         switch persona {
         case .watch:
             break
+        case .nightPending:
+            // Nothing from the watch since late yesterday evening; the phone's own steps keep coming.
+            let cut = cal.startOfDay(for: morning).addingTimeInterval(-3600)
+            raw.sleep = raw.sleep.filter { $0.end <= cut }
+            raw.hr = raw.hr.filter { $0.start < cut }
+            raw.hrv = raw.hrv.filter { $0.date < cut }
+            (raw.rhr, raw.resp, raw.spo2) = (raw.rhr.filter { $0.date < cut }, raw.resp.filter { $0.date < cut }, raw.spo2.filter { $0.date < cut })
+            raw.wristTemp = raw.wristTemp.filter { $0.date < cut }
+            raw.latestHR = raw.hr.last.map { PointSample(date: $0.start, value: $0.avg.rounded()) }
         case .ringOnly:
             raw.hr = raw.hr.filter { asleep($0.start.addingTimeInterval(150)) }
             raw.hrv = raw.hrv.filter { asleep($0.date) }

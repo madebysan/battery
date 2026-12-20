@@ -36,10 +36,34 @@ nonisolated enum Summary {
     /// `weights` is every weight entry, oldest first.
     static func tiles(_ day: DayResult, baselines: Baselines, tuning: Tuning, usualStepsByNow: Double?, weights: [PointSample],
                       calendar: Calendar) -> [Tile] {
-        [battery(day), stress(day, baselines: baselines, tuning: tuning), sleep(day, tuning: tuning),
-         steps(day, baselines: baselines, usualByNow: usualStepsByNow), heart(day, baselines: baselines),
-         weight(day, entries: weights, calendar: calendar)]
+        var tiles = [battery(day), stress(day, baselines: baselines, tuning: tuning), sleep(day, tuning: tuning),
+                     steps(day, baselines: baselines, usualByNow: usualStepsByNow), heart(day, baselines: baselines),
+                     weight(day, entries: weights, calendar: calendar)]
+        if waitingForNight(day, baselines: baselines) {
+            // The level on show has had no night added to it, so neither tile is judged.
+            for i in tiles.indices where tiles[i].kind == .battery || tiles[i].kind == .sleep {
+                (tiles[i].word, tiles[i].tone, tiles[i].flag) = (waiting, .plain, nil)
+                tiles[i].detail = tiles[i].kind == .battery ? "Last night not counted yet" : "Not on your iPhone yet"
+            }
+        }
+        return tiles
     }
+
+    /// The word on the battery and sleep tiles while last night's sleep has not reached the phone.
+    static let waiting = "Waiting"
+
+    /// The morning after a night the phone has not been given yet. A watch hands the night over some time after
+    /// you wake, and until then the battery is yesterday's level carried forward. It lasts from two hours before
+    /// your usual wake time until the night arrives, or until the engine gives up and uses a typical night
+    /// (three hours after your usual wake time). It needs readings from yesterday, so it never shows for someone
+    /// with no wearable.
+    static func waitingForNight(_ day: DayResult, baselines: Baselines) -> Bool {
+        // `batteryKnown` rules out a phone with no wearable, or a watch left off for days: nothing is on its way there.
+        guard day.isToday, day.sleep == nil, !day.nightEstimated, day.batteryKnown, baselines.nights >= 3 else { return false }
+        return Double(day.lastIndex) * 5 >= baselines.wakeRelMin - 120
+    }
+
+    private static func isWaiting(_ tiles: [Tile]) -> Bool { tiles.first { $0.kind == .sleep }?.word == waiting }
 
     static func battery(_ day: DayResult) -> Tile {
         guard day.batteryKnown else {
@@ -198,6 +222,7 @@ nonisolated enum Summary {
 
     /// The state of the battery, and the one thing that best explains it.
     static func headline(_ day: DayResult, tiles: [Tile], tuning: Tuning) -> String {
+        if isWaiting(tiles) { return "Waiting for last night's sleep." }
         let battery = tiles.first { $0.kind == .battery }?.word ?? "Steady"
         // With no battery there is no state to name, so the headline says what is missing.
         if battery == "No data" { return day.isToday ? "Not much to go on today." : "Not much was recorded." }
@@ -232,6 +257,7 @@ nonisolated enum Summary {
     /// The worst tile's sentence, then how the rest stand.
     /// `today` picks the tense of what is said about the other measures.
     static func line(_ tiles: [Tile], today: Bool = true) -> String {
+        if isWaiting(tiles) { return "This may take a few minutes." }
         let off = tiles.filter { $0.flag != nil }.sorted { $0.tone.rawValue > $1.tone.rawValue }
         guard let worst = off.first, let flag = worst.flag else {
             let missing = tiles.filter { $0.value == "–" }.map { $0.title.lowercased() }

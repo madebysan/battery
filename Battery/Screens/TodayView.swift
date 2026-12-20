@@ -13,7 +13,7 @@ struct TodayView: View {
     @State private var pageHeight: CGFloat = 0
 
     private var tileHeight: CGFloat {
-        let taken = (pager?.top ?? 0) + (pager?.bottom ?? 0) + Self.headerHeight + 16 + (model.isDemo ? 34 : 0)
+        let taken = (pager?.top ?? 0) + (pager?.bottom ?? 0) + Self.headerHeight + 16 + (model.isDemo ? 34 : 0) + (model.isWaitingForNight ? 44 : 0)
         return min(200, max(126, (pageHeight - taken) / 3))
     }
 
@@ -36,6 +36,8 @@ struct TodayView: View {
                     }
                 }
                 .padding(.horizontal, 14)
+                // While last night's sleep is missing, say when Apple Health was last read and offer another read.
+                if model.isWaitingForNight { RefreshLine() }
                 if model.isDemo {
                     Text("Showing demo data").font(.footnote).foregroundStyle(Glow.mute).padding(.top, 8)
                 }

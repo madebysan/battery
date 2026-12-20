@@ -11,6 +11,10 @@ nonisolated enum Reading {
         guard day.batteryKnown else {
             return "Battery is worked out from heart rate and sleep, and none reached Apple Health \(day.isToday ? "today" : "this day")."
         }
+        // The morning before the watch has handed the night over: the number is yesterday's, and says so.
+        if Summary.waitingForNight(day, baselines: baselines) {
+            return "Waiting for last night's sleep. Until it arrives, this is yesterday's level carried forward."
+        }
         return [start(day, baselines: baselines, tuning: tuning), since(day), ahead(day)].compactMap { $0 }.joined(separator: " ")
     }
 

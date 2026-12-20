@@ -781,6 +781,55 @@ struct Scenario {
         DayResult(day: morning, isToday: today, blocks: [], lastIndex: 0, batteryStart: 50, batteryNow: now, batteryLow: low)
     }
 
+    /// From two hours before the usual wake time, a today with no night is waiting for it, until the engine
+    /// gives up and uses a typical night.
+    @Test func aMorningWithNoNightYetIsWaitingForIt() {
+        var base = Baselines()
+        (base.nights, base.wakeRelMin) = (5, 415)
+        var d = day(today: true, now: 30)
+        d.lastIndex = 96   // 8:00 AM
+        #expect(Summary.waitingForNight(d, baselines: base))
+        d.lastIndex = 40   // 3:20 AM: still the night itself
+        #expect(!Summary.waitingForNight(d, baselines: base))
+        d.lastIndex = 96
+        d.nightEstimated = true
+        #expect(!Summary.waitingForNight(d, baselines: base))
+        d.nightEstimated = false
+        base.nights = 2    // too few nights to know when this person wakes
+        #expect(!Summary.waitingForNight(d, baselines: base))
+        base.nights = 5
+        #expect(!Summary.waitingForNight(day(today: false, now: 30), baselines: base))
+        d.batteryKnown = false   // no wearable, or a watch left off: nothing is on its way
+        #expect(!Summary.waitingForNight(d, baselines: base))
+    }
+
+    @Test func whileWaitingThePageSaysSoAndJudgesNeitherBatteryNorSleep() {
+        var base = Baselines()
+        (base.nights, base.wakeRelMin) = (5, 415)
+        var d = day(today: true, now: 18)   // low, carried over from yesterday
+        d.lastIndex = 96
+        let tiles = Summary.tiles(d, baselines: base, tuning: Tuning(), usualStepsByNow: nil, weights: [], calendar: .current)
+        let words = Summary.words(d, tiles: tiles, tuning: Tuning())
+        #expect(words.headline == "Waiting for last night's sleep.")
+        #expect(words.line == "This may take a few minutes.")
+        for kind in [Summary.Kind.battery, .sleep] {
+            let tile = tiles.first { $0.kind == kind }
+            #expect(tile?.word == "Waiting" && tile?.tone == .plain && tile?.flag == nil)
+        }
+        #expect(tiles.first { $0.kind == .battery }?.detail == "Last night not counted yet")
+        #expect(Reading.battery(d, baselines: base, tuning: Tuning()) ==
+            "Waiting for last night's sleep. Until it arrives, this is yesterday's level carried forward.")
+    }
+
+    /// The demo person whose watch has not synced: the whole path, from readings to the words on the page.
+    @Test func theNightPendingPersonaIsWaiting() {
+        let cal = Calendar.current
+        let raw = DemoData.make(days: 62, now: .now, calendar: cal, persona: .nightPending)
+        let out = Engine.run(raw: raw, tuning: Tuning(), now: raw.to, calendar: cal)
+        guard let today = out.days.last else { Issue.record("no days"); return }
+        #expect(today.sleep == nil && Summary.waitingForNight(today, baselines: out.baselines))
+    }
+
     @Test func batteryTileSaysWhereTodayIsHeading() {
         var d = day(today: true, now: 55)
         d.wakeLevel = 86
@@ -1092,7 +1141,8 @@ struct Scenario {
         #expect(Summary.battery(today).value == "–" && Summary.battery(today).flag == nil)
         #expect(Reading.battery(today, baselines: phone.baselines, tuning: Tuning()) ==
             "Battery is worked out from heart rate and sleep, and none reached Apple Health today.")
-        let tiles = Summary.tiles(today, baselines: phone.baselines, tuning: Tuning(), usualStepsByNow: 4000, weights: [], calendar: cal)
+        // No step pace is given: against one, a morning run of this test reads "behind" and changes the line.
+        let tiles = Summary.tiles(today, baselines: phone.baselines, tuning: Tuning(), usualStepsByNow: nil, weights: [], calendar: cal)
         #expect(Summary.words(today, tiles: tiles, tuning: Tuning()) ==
             Summary.Words(headline: "Not much to go on today.", line: "Battery, stress and sleep need heart rate and sleep from a wearable."))
     }

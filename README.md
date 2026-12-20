@@ -5,7 +5,7 @@
 <p>An iPhone app that turns Apple Watch data into an energy level, a stress score and a sleep score.<br>
 Everything is worked out on the phone from Apple Health.</p>
 
-<p><strong>Version 0.1.0</strong> · iOS 26 · iPhone</p>
+<p><strong>Version 0.1.1</strong> · iOS 26 · iPhone</p>
 
 <p>
   <img src="https://img.shields.io/badge/Swift-f05138" alt="Swift">

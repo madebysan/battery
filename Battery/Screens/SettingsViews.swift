@@ -396,6 +396,9 @@ struct DiagnosticsView: View {
                     SettingRow(title: "Activity", value: Fmt.duration(day.activityMin))
                     SettingRow(title: "No reading", value: Fmt.duration(Double(awake.filter { $0.kind == .noData }.count) * 5))
                     SettingRow(title: "Night estimated", value: day.nightEstimated ? "Yes, typical night used" : "No")
+                    if day.isToday {
+                        SettingRow(title: "Last night first read", value: model.nightFirstRead.map(Fmt.time) ?? (day.sleep == nil ? "Not yet" : "Before today's first read"))
+                    }
                   }
                 }
                 Card(title: "Other readings this day") {

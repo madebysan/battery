@@ -86,6 +86,14 @@ final class AppModel {
 
     var day: DayResult? { days.indices.contains(dayIndex) ? days[dayIndex] : nil }
     var today: DayResult? { days.last }
+    /// Last night's sleep has not reached the phone yet (`Summary.waitingForNight`).
+    var isWaitingForNight: Bool { today.map { Summary.waitingForNight($0, baselines: baselines) } ?? false }
+    /// When today's night was first read from Apple Health, for Diagnostics: it tells a late hand-over from the
+    /// watch apart from a slow read by the app.
+    private(set) var nightFirstRead: Date? = {
+        guard let at = UserDefaults.standard.object(forKey: "nightFirstRead") as? Date, Calendar.current.isDateInToday(at) else { return nil }
+        return at
+    }()
     var canGoBack: Bool { dayIndex > 0 }
     var canGoForward: Bool { dayIndex < days.count - 1 }
     var hasHeartData: Bool { !(raw?.hr.isEmpty ?? true) }
@@ -131,7 +139,7 @@ final class AppModel {
         case .ready:
             // Coming back seconds after the last read (Control Center, a system alert) is not worth another.
             if let last = lastRefresh, Date.now.timeIntervalSince(last) < 20 { return }
-            await refresh(.today)
+            await refresh(isWaitingForNight ? .full : .today)
         case .loading:
             break
         }
@@ -177,7 +185,10 @@ final class AppModel {
         let tuning = tuning, calendar = calendar
         do {
             var done = false
-            if wanted == .today, var data = raw, days.last?.day == today,
+            // While last night's sleep is still missing, the quick read is not enough: a night starts before
+            // midnight, where the quick read does not look. A full read is made instead, two minutes apart at most.
+            let nightDue = isWaitingForNight && (lastFullLoad.map { now.timeIntervalSince($0) > 120 } ?? true)
+            if wanted == .today, !nightDue, var data = raw, days.last?.day == today,
                let full = lastFullLoad, now.timeIntervalSince(full) < Self.fullLoadEvery {
                 // The frequent path: today's readings only, and today's numbers only.
                 data.replace(from: today, with: try await health.load(from: today, to: now, calendar: calendar, weightYear: false))
@@ -264,6 +275,10 @@ final class AppModel {
         if first, let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-DaysBack"),
            i + 1 < ProcessInfo.processInfo.arguments.count, let back = Int(ProcessInfo.processInfo.arguments[i + 1]) {
             dayIndex = max(0, days.count - 1 - back)
+        }
+        if !isDemo, let t = today, t.isToday, t.sleep != nil, nightFirstRead.map({ !calendar.isDateInToday($0) }) ?? true {
+            nightFirstRead = .now
+            UserDefaults.standard.set(Date.now, forKey: "nightFirstRead")
         }
         phase = .ready
         writeWidgetSnapshot()

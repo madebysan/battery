@@ -5,7 +5,7 @@
 <p>An iPhone app that turns Apple Watch data into an energy level, a stress score and a sleep score.<br>
 Everything is worked out on the phone from Apple Health.</p>
 
-<p><strong>Version 0.1.1</strong> · iOS 26 · iPhone</p>
+<p><strong>Version 0.1.2</strong> · iOS 26 · iPhone</p>
 
 <p>
   <img src="https://img.shields.io/badge/Swift-f05138" alt="Swift">
@@ -42,15 +42,19 @@ The scores have not been validated, and Battery is not a medical device. It need
 
 ## Install
 
-You need a Mac with Xcode and the iOS 26 SDK (built with Xcode 27.3, December 2026), an iPhone on iOS 26 or later, and [XcodeGen](https://github.com/yonaskolb/XcodeGen), which generates the Xcode project from `project.yml`:
+To try Battery with demo data, open `battery.xcodeproj` in Xcode, choose an iPhone simulator running iOS 26 or later and press Run. The generated project is included.
+
+For your own iPhone, use Xcode with the iOS 26 SDK or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Battery was built with Xcode 27.3.
+
+1. Edit `project.yml` before generating. Set `DEVELOPMENT_TEAM` to your Apple Developer team ID and `BATTERY_BUNDLE_ID` to a unique app identifier such as `com.example.battery`. The widget and test identifiers follow it automatically.
+2. The app and widget share `BATTERY_APP_GROUP`, which defaults to `group.` followed by your app identifier. If you already have a registered group, set this value to its exact identifier. For an update, keep the same team, app identifier and group as your previous installation.
+3. Run the following command in the repository folder after any change to `project.yml`.
 
 ```bash
 xcodegen generate
 ```
 
-Before building, change the development team, bundle identifier prefix and app group in `project.yml` to your own; the widgets read the app's numbers through that group. Then open `battery.xcodeproj`, choose your iPhone and press Run. The first launch asks for Apple Health access and works through two months of history.
-
-The Simulator has no Apple Health data, so there the app runs on a demo person.
+Open `battery.xcodeproj` and check that both targets use the same App Group under Signing & Capabilities. Choose your iPhone and press Run. The first launch asks for Apple Health access and works through two months of history. Add a Battery widget to the Home Screen to check that it shows the app's numbers.
 
 ---
 

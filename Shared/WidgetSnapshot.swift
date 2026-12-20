@@ -51,11 +51,12 @@ struct WidgetSnapshot: Codable, Sendable {
 
     func tile(_ kind: String) -> Tile? { tiles?.first { $0.kind == kind } }
 
-    static let group = "group.com.santiagoalonso.battery"
     static let kind = "BatteryWidget"
 
     private static var url: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent("widget-snapshot.json")
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "BatteryAppGroup") as? String,
+              group.hasPrefix("group.") else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent("widget-snapshot.json")
     }
 
     static func load() -> WidgetSnapshot? {

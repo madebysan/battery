@@ -1,6 +1,6 @@
 import Foundation
 
-/// Everything the app has loaded and worked out, as one file the user exports by hand.
+/// The readings and results for the days the user exports.
 /// It is built at the moment of export and handed to the share sheet; the app keeps no copy.
 nonisolated struct ExportFile: Codable, Sendable {
     struct Day: Codable, Sendable {
@@ -113,16 +113,24 @@ nonisolated struct ExportFile: Codable, Sendable {
     var readings: Readings
 
     init(raw: RawData, days: [DayResult], baselines: Baselines, tuning: Tuning, isDemo: Bool, version: String,
-         now: Date = .now, timeZone: TimeZone = .current) {
+         now: Date = .now, timeZone: TimeZone = .current, includeWeightHistory: Bool = false) {
         exportedAt = now
         appVersion = version
         isDemoData = isDemo
         self.timeZone = timeZone.identifier
         self.baselines = baselines
         self.tuning = tuning
-        readings = Readings(raw)
-        self.days = days.map { d in
-            Day(day: d.day, batteryStart: d.batteryStart, batteryEnd: d.batteryNow, batteryLow: d.batteryLow, wakeLevel: d.wakeLevel,
+        // The weight chart loads a year. Only the wider Health archives include that extra history.
+        var source = raw
+        if !includeWeightHistory {
+            source.weight = raw.weight.filter { $0.date >= raw.from && $0.date <= raw.to }
+        }
+        readings = Readings(source)
+        self.days = days.enumerated().map { index, d in
+            // A displayed day can carry a weight from before the export. Carry forward only exported entries.
+            let nextDay = index + 1 < days.count ? days[index + 1].day : Date.distantFuture
+            let weight = includeWeightHistory ? d.weight : source.weight.last { $0.date < nextDay }?.value
+            return Day(day: d.day, batteryStart: d.batteryStart, batteryEnd: d.batteryNow, batteryLow: d.batteryLow, wakeLevel: d.wakeLevel,
                 chargedSleep: d.chargedSleep, chargedRest: d.chargedRest, drainedStress: d.drainedStress,
                 drainedActivity: d.drainedActivity, drainedIdle: d.drainedIdle, nightEstimated: d.nightEstimated,
                 stressAverage: d.stressAvg, stressHighest: d.stressHi, stressLowest: d.stressLo,
@@ -134,7 +142,7 @@ nonisolated struct ExportFile: Codable, Sendable {
                           sleepingHeartRate: s.sleepingHR, lowestHeartRate: s.lowestHR)
                 },
                 steps: d.steps, stepsByHour: d.stepsHourly, heartRateLowest: d.hrMin, heartRateHighest: d.hrMax,
-                restingHeartRateApple: d.rhr, vitals: d.vitals, weight: d.weight)
+                restingHeartRateApple: d.rhr, vitals: d.vitals, weight: weight)
         }
     }
 

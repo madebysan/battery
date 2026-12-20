@@ -477,6 +477,52 @@ struct Scenario {
 }
 
 @Suite struct ExportTests {
+    private func weightExport(_ scenario: Scenario, _ entries: [PointSample], includeWeightHistory: Bool = false) throws -> ExportFile {
+        var raw = scenario.raw()
+        raw.weight = entries
+        let out = Engine.run(raw: raw, tuning: Scenario.tuning, now: scenario.now, calendar: scenario.cal)
+        let file = ExportFile(raw: raw, days: out.days, baselines: out.baselines, tuning: Scenario.tuning,
+                              isDemo: true, version: "1", now: scenario.now, timeZone: scenario.cal.timeZone,
+                              includeWeightHistory: includeWeightHistory)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(ExportFile.self, from: file.json())
+    }
+
+    @Test func theShortExportCannotCarryInAnOlderWeight() throws {
+        var s = Scenario()
+        s.days = 62
+        let old = PointSample(date: s.day(-120), value: 123)
+        let recent = PointSample(date: s.day(3), value: 125)
+        let short = try weightExport(s, [old, recent])
+        #expect(short.readings.weight.rows == [[recent.date.timeIntervalSince1970, 125]])
+        #expect(short.days.prefix(3).allSatisfy { $0.weight == nil })
+        #expect(short.days.dropFirst(3).allSatisfy { $0.weight == 125 })
+
+        let wide = try weightExport(s, [old, recent], includeWeightHistory: true)
+        #expect(wide.readings.weight.rows.count == 2)
+        #expect(wide.days.first?.weight == 123)
+    }
+
+    @Test func weightsRespectBothEndsOfTheExportAndLocalMidnight() throws {
+        let s = Scenario()
+        // The first day has 25 hours. The last minute still belongs to it.
+        let entries = [PointSample(date: s.start.addingTimeInterval(-1), value: 110),
+                       PointSample(date: s.start, value: 111),
+                       PointSample(date: s.day(1).addingTimeInterval(-60), value: 112),
+                       PointSample(date: s.day(1), value: 113),
+                       PointSample(date: s.now, value: 114),
+                       PointSample(date: s.now.addingTimeInterval(1), value: 115)]
+        let short = try weightExport(s, entries)
+        #expect(short.readings.weight.rows.map { $0[1] } == [111, 112, 113, 114])
+        #expect(short.days.first?.weight == 112)
+        #expect(short.days.dropFirst().first?.weight == 113)
+        #expect(short.days.last?.weight == 114)
+        let empty = try weightExport(s, [entries[0]])
+        #expect(empty.readings.weight.rows.isEmpty)
+        #expect(empty.days.allSatisfy { $0.weight == nil })
+    }
+
     @Test func theFileHoldsReadingsAndResultsAndReadsBack() throws {
         let scenario = Scenario()
         let raw = scenario.raw(), out = scenario.run()
@@ -1051,6 +1097,18 @@ struct Scenario {
         #expect(Nudge.eased(d, now: now, tuning: Tuning(), highSentAt: nil, easedFor: nil) == nil)
         d.stressNow = 55
         #expect(Nudge.eased(d, now: now, tuning: Tuning(), highSentAt: high, easedFor: nil) == nil)
+    }
+}
+
+@Suite struct WidgetConfigurationTests {
+    @Test func theAppAndEmbeddedWidgetUseTheSameGroup() throws {
+        let app = Bundle.main
+        let plugins = try #require(app.builtInPlugInsURL)
+        let widget = try #require(Bundle(url: plugins.appendingPathComponent("BatteryWidget.appex")))
+        let group = try #require(app.object(forInfoDictionaryKey: "BatteryAppGroup") as? String)
+        #expect(group.hasPrefix("group.") && !group.contains("$("))
+        #expect(widget.object(forInfoDictionaryKey: "BatteryAppGroup") as? String == group)
+        #expect(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil)
     }
 }
 

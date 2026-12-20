@@ -4,11 +4,13 @@
 # The app must already be built for the Simulator (DerivedData/Build/Products/Debug-iphonesimulator/battery.app).
 set -e
 S=$1; O=$2; mkdir -p $O
-xcrun simctl install $S DerivedData/Build/Products/Debug-iphonesimulator/battery.app
+app=DerivedData/Build/Products/Debug-iphonesimulator/battery.app
+bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+xcrun simctl install "$S" "$app"
 shot() { # name, then launch arguments
   local name=$1; shift
-  xcrun simctl terminate $S com.santiagoalonso.battery >/dev/null 2>&1 || true
-  xcrun simctl launch $S com.santiagoalonso.battery -DemoData "$@" >/dev/null
+  xcrun simctl terminate "$S" "$bundle_id" >/dev/null 2>&1 || true
+  xcrun simctl launch "$S" "$bundle_id" -DemoData "$@" >/dev/null
   sleep 4.5
   xcrun simctl io $S screenshot $O/$name.png >/dev/null 2>&1
 }

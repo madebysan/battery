@@ -361,7 +361,12 @@ final class AppModel {
         if !isDemo {
             do { try await health.saveWeight(pounds: value, date: entry.date) } catch { return false }
         }
-        raw?.weight.append(entry)
+        // An export made before the next refresh must include the reading just saved.
+        if var data = raw {
+            data.weight.append(entry)
+            data.to = max(data.to, entry.date)
+            raw = data
+        }
         recompute()
         return true
     }
@@ -472,7 +477,8 @@ final class AppModel {
         var archive = HealthArchive(
             exportedAt: now, appVersion: version, timeZone: calendar.timeZone.identifier, range: range,
             from: range == .year ? calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: now)) : nil, to: now,
-            battery: ExportFile(raw: raw, days: days, baselines: baselines, tuning: tuning, isDemo: isDemo, version: version))
+            battery: ExportFile(raw: raw, days: days, baselines: baselines, tuning: tuning, isDemo: isDemo, version: version,
+                                includeWeightHistory: true))
         if !isDemo {
             exportProgress = "Starting…"
             exportFraction = 0

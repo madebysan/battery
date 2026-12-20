@@ -1,0 +1,507 @@
+import Foundation
+import Observation
+import WidgetKit
+
+/// What is saved between launches: computed results only.
+struct CacheFile: Codable {
+    var savedAt: Date
+    var baselines: Baselines
+    var summaries: [DaySummary]
+
+    private static var url: URL? {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        return dir.appendingPathComponent("battery-summary.json")
+    }
+
+    static func load() -> CacheFile? {
+        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(CacheFile.self, from: data)
+    }
+
+    func save() {
+        guard var url = Self.url else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(self) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        url.keepOutOfBackups()
+    }
+}
+
+@Observable
+final class AppModel {
+    enum Phase: Equatable {
+        case launching, welcome, loading, ready
+        case failed(String)
+    }
+
+    /// How much a refresh reads. `.full` is the whole history; `.today` asks Apple Health only for today and
+    /// works out today alone, which is what the frequent cycle uses. `.today` becomes `.full` by itself when
+    /// the day has changed or the last full read is getting old.
+    enum RefreshKind { case full, today }
+
+    static let historyDays = 62
+    /// How often Apple Health is read again while the app is on screen. The heart rate page asks for 20 seconds,
+    /// which is as close to live as a phone app gets: the watch decides when a reading reaches the phone.
+    var liveRefreshSeconds = 60.0
+    /// True while the app's window is in front. Set by the app as the scene comes and goes.
+    private(set) var isOnScreen = false
+    private static let demoKey = "useDemoData"
+
+    var phase: Phase = .launching
+    var isDemo = false
+    private(set) var tuning = Tuning.load()
+    private(set) var baselines = Baselines()
+    private(set) var days: [DayResult] = []
+    private(set) var raw: RawData?
+    private(set) var lastRefresh: Date?
+    private(set) var lastKnown: CacheFile?
+    private(set) var isRefreshing = false
+    /// Seconds between automatic reads when notices arrive in a burst.
+    private static let refreshGap: TimeInterval = 60
+    private var catchUpPending = false
+    private var catchUpFull = false
+    /// When the whole history was last read. Today-only reads lean on it, so it is not allowed to get old.
+    private var lastFullLoad: Date?
+    private static let fullLoadEvery: TimeInterval = 30 * 60
+    /// What the widget was last given, and when, so an unchanged minute does not rewrite it.
+    private var widgetKey = ""
+    private var widgetWrittenAt = Date.distantPast
+    var dayIndex = 0
+    /// True once the page on show has scrolled its hero away. The date in the top bar is plain text with nothing
+    /// behind it, so it fades out then instead of sitting on top of the cards.
+    var pageScrolled = false
+    /// What the measure pages show: one day, or the last 7 or 30. Chosen from the menu on the day title.
+    var period: Period = .day
+    /// The weight page's own range: `.day` is 30 days, `.week` 90 days, `.month` a year.
+    var weightPeriod: Period = .day
+    /// How many days the history pages show: 30 or 60. Everything they draw is already in `days`.
+    var historySpan = 30
+
+    let calendar = Calendar.current
+    private let health = HealthStore()
+
+    var day: DayResult? { days.indices.contains(dayIndex) ? days[dayIndex] : nil }
+    var today: DayResult? { days.last }
+    var canGoBack: Bool { dayIndex > 0 }
+    var canGoForward: Bool { dayIndex < days.count - 1 }
+    var hasHeartData: Bool { !(raw?.hr.isEmpty ?? true) }
+
+    /// Launch flag for the Simulator, screenshots and UI checks.
+    static var demoRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains("-DemoData") || UserDefaults.standard.bool(forKey: demoKey)
+    }
+
+    // MARK: - Starting up
+
+    func start() async {
+        guard phase == .launching else { return }
+        lastKnown = CacheFile.load()
+        Self.clearOldExports()
+        #if targetEnvironment(simulator)
+        // The Simulator's Apple Health is empty, so it shows demo data unless a test asks for the real path.
+        let simulator = !ProcessInfo.processInfo.arguments.contains("-RealHealth")
+        #else
+        let simulator = false
+        #endif
+        if Self.demoRequested || simulator || !HealthStore.isAvailable {
+            loadDemo()
+        } else if await health.needsAccessRequest() {
+            phase = .welcome
+        } else {
+            await refresh()
+        }
+    }
+
+    /// The window has come to the front. Whatever state a background wake-up left behind is put right here:
+    /// Apple Health cannot be read while the phone is locked, so a wake-up in a pocket can end in "failed"
+    /// (or on the welcome screen) with nobody looking.
+    func cameOnScreen() async {
+        isOnScreen = true
+        switch phase {
+        case .launching:
+            await start()
+        case .welcome:
+            if !isDemo, !(await health.needsAccessRequest()) { await refresh() }
+        case .failed:
+            await refresh()
+        case .ready:
+            // Coming back seconds after the last read (Control Center, a system alert) is not worth another.
+            if let last = lastRefresh, Date.now.timeIntervalSince(last) < 20 { return }
+            await refresh(.today)
+        case .loading:
+            break
+        }
+    }
+
+    func leftScreen() { isOnScreen = false }
+
+    func connect() async {
+        do {
+            try await health.requestAccess()
+            setDemo(false)
+        } catch {
+            phase = .failed("Apple Health did not open: \(error.localizedDescription)")
+        }
+    }
+
+    func setDemo(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Self.demoKey)
+        days = []
+        raw = nil
+        if on {
+            loadDemo()
+        } else {
+            isDemo = false
+            Task { await refresh() }
+        }
+    }
+
+    private func loadDemo() {
+        isDemo = true
+        raw = DemoData.make(days: Self.historyDays, now: .now, calendar: calendar, persona: .requested)
+        recompute()
+        lastRefresh = .now
+    }
+
+    // MARK: - Reading and scoring
+
+    func refresh(_ wanted: RefreshKind = .full) async {
+        guard !isDemo, !isRefreshing else { return }
+        isRefreshing = true
+        if days.isEmpty { phase = .loading }
+        let now = Date.now, today = calendar.startOfDay(for: now)
+        let tuning = tuning, calendar = calendar
+        do {
+            var done = false
+            if wanted == .today, var data = raw, days.last?.day == today,
+               let full = lastFullLoad, now.timeIntervalSince(full) < Self.fullLoadEvery {
+                // The frequent path: today's readings only, and today's numbers only.
+                data.replace(from: today, with: try await health.load(from: today, to: now, calendar: calendar, weightYear: false))
+                let previous = EngineOutput(baselines: baselines, days: days)
+                if !isDemo, let out = Engine.updateToday(raw: data, tuning: tuning, now: now, calendar: calendar, previous: previous) {
+                    raw = data
+                    apply(out, saveSummaries: false)
+                    done = true
+                }
+            }
+            if !done {
+                let from = calendar.date(byAdding: .day, value: -(Self.historyDays - 1), to: today) ?? now
+                let data = try await health.load(from: from, to: now, calendar: calendar)
+                // Two passes over 62 days take about a tenth of a second, so they run off the main thread.
+                let out = await Task.detached { Engine.run(raw: data, tuning: tuning, now: now, calendar: calendar) }.value
+                if !isDemo {
+                    raw = data
+                    apply(out, saveSummaries: true)
+                    lastFullLoad = now
+                }
+            }
+            lastRefresh = .now
+            watchForNewReadings()
+        } catch {
+            if days.isEmpty { phase = .failed("Could not read Apple Health: \(error.localizedDescription)") }
+        }
+        isRefreshing = false
+    }
+
+    /// Asks Apple Health to tell the app when new readings arrive, including while it is closed.
+    /// Called at launch as well as after a refresh, because a background wake-up starts the app without its window.
+    func watchForNewReadings() {
+        guard !isDemo, HealthStore.isAvailable else { return }
+        health.observeNewReadings { [weak self] sleep in await self?.readingsArrived(sleep: sleep) }
+    }
+
+    /// New readings mean the watch has synced. Finishes before returning, so a background wake-up
+    /// is not ended while the widget's numbers are still being worked out.
+    private func readingsArrived(sleep: Bool) async {
+        if phase == .launching {
+            await start()
+            return
+        }
+        // A night can reach back before midnight, so sleep arriving means the whole history is read again.
+        let kind: RefreshKind = sleep ? .full : .today
+        let wait = lastRefresh.map { Self.refreshGap - Date.now.timeIntervalSince($0) } ?? 0
+        if wait <= 0 {
+            await refresh(kind)
+        } else if isOnScreen {
+            // The watch hands types over one after another. A notice that lands just after a refresh
+            // is not dropped: one more read is made once the gap has passed.
+            catchUpFull = catchUpFull || sleep
+            guard !catchUpPending else { return }
+            catchUpPending = true
+            try? await Task.sleep(for: .seconds(wait))
+            catchUpPending = false
+            let full = catchUpFull
+            catchUpFull = false
+            await refresh(full ? .full : .today)
+        }
+        // With no window on screen there is no waiting: Apple Health expects a prompt answer after waking
+        // the app, and stops waking it after a few slow ones. The next read picks up what this one skipped.
+    }
+
+    /// Runs the formulas over everything loaded. Called when a tuning value changes or a reading is added by hand;
+    /// a refresh does the same work off the main thread.
+    func recompute() {
+        guard let raw else { return }
+        apply(Engine.run(raw: raw, tuning: tuning, now: isDemo ? raw.to : .now, calendar: calendar), saveSummaries: true)
+    }
+
+    private func apply(_ out: EngineOutput, saveSummaries: Bool) {
+        let selected = day?.day
+        let first = days.isEmpty
+        let wasLatest = days.isEmpty || dayIndex == days.count - 1
+        days = out.days
+        baselines = out.baselines
+        if !wasLatest, let selected, let i = days.firstIndex(where: { $0.day == selected }) {
+            dayIndex = i
+        } else {
+            dayIndex = max(0, days.count - 1)
+        }
+        // `-DaysBack 3` opens on the day three days ago, for screenshots and checks.
+        if first, let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-DaysBack"),
+           i + 1 < ProcessInfo.processInfo.arguments.count, let back = Int(ProcessInfo.processInfo.arguments[i + 1]) {
+            dayIndex = max(0, days.count - 1 - back)
+        }
+        phase = .ready
+        writeWidgetSnapshot()
+        updateNotifications()
+        if saveSummaries, !isDemo {
+            CacheFile(savedAt: .now, baselines: baselines, summaries: days.map {
+                DaySummary(day: $0.day, batteryEnd: $0.batteryNow, wakeLevel: $0.wakeLevel,
+                           stressAvg: $0.stressAvg, sleepScore: $0.sleep?.score, steps: $0.steps)
+            }).save()
+        }
+    }
+
+    /// The most recent day before this one that has a blood pressure reading.
+    func latestPressureDay(before day: DayResult) -> DayResult? {
+        days.last { $0.day < day.day && !$0.pressure.isEmpty }
+    }
+
+    /// How many steps the last two weeks had by this time of day. Only today has a pace.
+    func usualStepsByNow(_ day: DayResult) -> Double? {
+        guard day.isToday else { return nil }
+        let now = Date.now
+        let hour = calendar.component(.hour, from: now), share = Double(calendar.component(.minute, from: now)) / 60
+        return History.usualSteps(Array(days.filter { !$0.isToday }.suffix(14)), by: hour, share: share)
+    }
+
+    /// Hands today's numbers to the home-screen widget and asks it to redraw.
+    /// Skipped when the numbers the widget shows have not moved, unless ten minutes have passed.
+    private func writeWidgetSnapshot() {
+        guard let t = today else { return }
+        let key = "\(isDemo) \(t.day) \(Int(t.batteryNow.rounded())) \(t.stressNow ?? -1) \(t.sleep?.score ?? -1) \(Int(t.steps)) \(t.hrLatest?.date ?? .distantPast) \(tuning.lowMax) \(tuning.medMax)"
+            // What the tiles show beyond those: a weight or blood pressure just logged, and where the day is heading.
+            + " \(weightEntries.count) \(weightEntries.last?.value ?? -1) \(t.pressure.count) \(Int((t.forecastBedtime ?? -1).rounded()))"
+        guard key != widgetKey || Date.now.timeIntervalSince(widgetWrittenAt) > 600 else { return }
+        let curve = t.blocks.enumerated().compactMap { i, b in b.kind != .future && i % 6 == 0 ? b.battery : nil }
+        var snapshot = WidgetSnapshot(
+            updated: .now, isDemo: isDemo,
+            battery: t.batteryNow, batteryLabel: Engine.batteryLabel(t.batteryNow),
+            wakeLevel: t.wakeLevel, forecastBedtime: t.forecastBedtime, curve: curve,
+            stress: t.stressNow, stressZone: t.stressNow.map { tuning.zone(Double($0)).rawValue })
+        let tiles = Summary.tiles(t, baselines: baselines, tuning: tuning, usualStepsByNow: usualStepsByNow(t), weights: weightEntries, calendar: calendar)
+        snapshot.headline = Summary.headline(t, tiles: tiles, tuning: tuning)
+        snapshot.tiles = tiles.map {
+            WidgetSnapshot.Tile(kind: $0.kind.rawValue, title: $0.title, value: $0.value, unit: $0.unit, word: $0.word,
+                                tone: $0.tone.rawValue, share: $0.share, detail: $0.detail)
+        }
+        snapshot.morningText = WidgetWords.morning(t)
+        snapshot.nowText = WidgetWords.now(t)
+        snapshot.eveningText = WidgetWords.evening(t, baselines: baselines, tuning: tuning)
+        var done = t
+        done.isToday = false
+        let ended = Summary.battery(done)
+        snapshot.eveningWord = ended.word
+        snapshot.eveningTone = ended.tone.rawValue
+        if let sleep = t.sleep {
+            snapshot.sleepBed = sleep.bedtime
+            snapshot.sleepWake = sleep.wake
+            snapshot.sleepStages = WidgetWords.stages(sleep)
+        }
+        if snapshot.save() {
+            widgetKey = key
+            widgetWrittenAt = .now
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    func setTuning(_ new: Tuning) {
+        guard new != tuning else { return }
+        tuning = new
+        new.save()
+        recompute()
+    }
+
+    // MARK: - Weight
+
+    var weightEntries: [PointSample] { raw?.weight ?? [] }
+
+    func saveWeight(_ pounds: Double) async -> Bool {
+        let value = (pounds * 10).rounded() / 10
+        let entry = PointSample(date: .now, value: value)
+        if !isDemo {
+            do { try await health.saveWeight(pounds: value, date: entry.date) } catch { return false }
+        }
+        raw?.weight.append(entry)
+        recompute()
+        return true
+    }
+
+    // MARK: - Blood pressure
+
+    func savePressure(systolic: Double, diastolic: Double) async -> Bool {
+        let entry = PressureReading(date: .now, systolic: systolic.rounded(), diastolic: diastolic.rounded())
+        if !isDemo {
+            do {
+                try await health.savePressure(systolic: entry.systolic, diastolic: entry.diastolic, date: entry.date)
+            } catch { return false }
+        }
+        if var data = raw {
+            data.pressure.append(entry)
+            // Demo data stops at the moment it was generated; move its end forward so the new reading counts.
+            if isDemo { data.to = max(data.to, entry.date.addingTimeInterval(1)) }
+            raw = data
+        }
+        recompute()
+        return true
+    }
+
+    // MARK: - Notifications
+
+    /// One switch over all of them, then the three kinds, each off until switched on. Turning the first one on is
+    /// what brings up the system's permission prompt.
+    var notifyAll: Bool = UserDefaults.standard.object(forKey: "notifyAll") as? Bool ?? true { didSet { notifyChanged("notifyAll", notifyAll, asks: false) } }
+    var notifyMorning: Bool = UserDefaults.standard.bool(forKey: "notifyMorning") { didSet { notifyChanged("notifyMorning", notifyMorning) } }
+    var notifyEvening: Bool = UserDefaults.standard.bool(forKey: "notifyEvening") { didSet { notifyChanged("notifyEvening", notifyEvening) } }
+    var notifyStress: Bool = UserDefaults.standard.bool(forKey: "notifyStress") { didSet { notifyChanged("notifyStress", notifyStress) } }
+    var notifyTips: Bool = UserDefaults.standard.bool(forKey: "notifyTips") { didSet { notifyChanged("notifyTips", notifyTips) } }
+    /// When the evening one is delivered, as minutes from midnight.
+    var notifyEveningAt: Int = UserDefaults.standard.object(forKey: "notifyEveningAt") as? Int ?? Notifier.eveningDefault {
+        didSet { UserDefaults.standard.set(notifyEveningAt, forKey: "notifyEveningAt"); updateNotifications() }
+    }
+    /// Minutes of the last hour that must have been high for the high-stress one.
+    var notifyStressMinutes: Double = UserDefaults.standard.object(forKey: "notifyStressMinutes") as? Double ?? Nudge.highMinutes {
+        didSet { UserDefaults.standard.set(notifyStressMinutes, forKey: "notifyStressMinutes") }
+    }
+    /// True when the system's own settings have notifications switched off for Battery.
+    private(set) var notifyBlocked = false
+
+    /// How many kinds are switched on, for the line in Settings.
+    var notifyCount: Int { notifyAll ? [notifyMorning, notifyEvening, notifyStress, notifyTips].filter { $0 }.count : 0 }
+
+    private func notifyChanged(_ key: String, _ on: Bool, asks: Bool = true) {
+        UserDefaults.standard.set(on, forKey: key)
+        Task {
+            if on, asks { _ = await Notifier.shared.allow() }
+            await checkNotifyPermission()
+            updateNotifications()
+        }
+    }
+
+    func checkNotifyPermission() async {
+        notifyBlocked = await Notifier.shared.isDenied()
+    }
+
+    /// Sends or schedules whatever is due, from the day as just worked out. Never on demo data.
+    private func updateNotifications() {
+        guard !isDemo else { return }
+        let today = today, baselines = baselines, tuning = tuning, calendar = calendar
+        let on = notifyAll
+        let (morning, evening, stress, tips) = (on && notifyMorning, on && notifyEvening, on && notifyStress, on && notifyTips)
+        let (at, needed) = (notifyEveningAt, notifyStressMinutes)
+        Task {
+            await Notifier.shared.update(today: today, baselines: baselines, tuning: tuning, morning: morning, evening: evening, stress: stress, tips: tips,
+                                         eveningAt: at, stressNeeded: needed, calendar: calendar)
+        }
+    }
+
+    /// Shows the three notifications in a few seconds with the current numbers, to see how they read.
+    func previewNotifications() async {
+        guard let today else { return }
+        _ = await Notifier.shared.allow()
+        await checkNotifyPermission()
+        await Notifier.shared.preview(today: today, baselines: baselines, tuning: tuning)
+    }
+
+    // MARK: - Export
+
+    /// Writes everything loaded and worked out to one JSON file in the temporary folder and returns where it is.
+    /// The caller hands it to the share sheet and removes it afterwards; the app keeps no copy.
+    func writeExport() async throws -> URL {
+        guard let raw else { throw CocoaError(.fileNoSuchFile) }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–"
+        let days = days, baselines = baselines, tuning = tuning, isDemo = isDemo
+        return try await Task.detached(priority: .userInitiated) {
+            let file = ExportFile(raw: raw, days: days, baselines: baselines, tuning: tuning, isDemo: isDemo, version: version)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(file.fileName)
+            try file.json().write(to: url, options: [.atomic, .completeFileProtection])
+            return url
+        }.value
+    }
+
+    /// "StepCount · 34 of 180" while the wider export reads Apple Health, measure by measure.
+    var exportProgress: String?
+    /// How far through Apple Health the wider export is, 0 to 1. Nil when it is not reading.
+    var exportFraction: Double?
+
+    /// The wider export: Battery's own file plus a figure a day for everything else Apple Health holds, for the last
+    /// year or for all of it. On demo data there is no Apple Health to read, so only Battery's part is filled.
+    func writeHealthExport(_ range: HealthArchive.Range) async throws -> URL {
+        guard let raw else { throw CocoaError(.fileNoSuchFile) }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–"
+        let now = Date.now
+        var archive = HealthArchive(
+            exportedAt: now, appVersion: version, timeZone: calendar.timeZone.identifier, range: range,
+            from: range == .year ? calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: now)) : nil, to: now,
+            battery: ExportFile(raw: raw, days: days, baselines: baselines, tuning: tuning, isDemo: isDemo, version: version))
+        if !isDemo {
+            exportProgress = "Starting…"
+            exportFraction = 0
+            await health.fill(&archive, calendar: calendar) { [weak self] done, total, name in
+                self?.exportProgress = "\(Self.spaced(name)) · \(done) of \(total)"
+                self?.exportFraction = Double(done) / Double(max(1, total))
+            }
+        }
+        exportFraction = nil
+        defer { exportProgress = nil }
+        try Task.checkCancellation()
+        exportProgress = "Almost done…"
+        let file = archive
+        return try await Task.detached(priority: .userInitiated) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(file.fileName)
+            try file.json().write(to: url, options: [.atomic, .completeFileProtection])
+            return url
+        }.value
+    }
+
+    /// "WalkingStepLength" → "Walking step length".
+    nonisolated static func spaced(_ name: String) -> String {
+        var out = ""
+        for (i, ch) in name.enumerated() {
+            if ch.isUppercase, i > 0, let last = out.last, last.isLowercase || last.isNumber { out.append(" "); out.append(contentsOf: ch.lowercased()) }
+            else { out.append(i == 0 ? ch : (ch.isUppercase && out.last?.isUppercase == true ? ch : Character(ch.lowercased()))) }
+        }
+        return out
+    }
+
+    /// Removes any export left in the temporary folder, for example when the app was closed with the share sheet open.
+    nonisolated static func clearOldExports() {
+        let folder = FileManager.default.temporaryDirectory
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        where name.hasPrefix("battery-export-") && name.hasSuffix(".json") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    // MARK: - History for charts
+
+    func history(_ span: Period, _ value: (DayResult) -> Double?) -> [HistoryPoint] {
+        let count = span == .week ? 7 : 30
+        let selected = day?.day
+        return days.suffix(count).map { HistoryPoint(day: $0.day, value: value($0), selected: $0.day == selected) }
+    }
+}

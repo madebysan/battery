@@ -1,0 +1,102 @@
+name: battery
+options:
+  bundleIdPrefix: com.santiagoalonso
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    DEVELOPMENT_TEAM: QAMM2A6WRQ
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "2"
+targets:
+  Battery:
+    type: application
+    platform: iOS
+    sources:
+      - Battery
+      - Shared
+    dependencies:
+      - target: BatteryWidget
+    info:
+      path: Battery/Info.plist
+      properties:
+        CFBundleDisplayName: Battery
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        ITSAppUsesNonExemptEncryption: false
+        NSHealthShareUsageDescription: Battery asks to read all of your Apple Health data so it can work out your energy, stress and sleep score now and add new measures later without asking again. Nothing leaves your iPhone unless you export it.
+        NSHealthUpdateUsageDescription: Battery saves the weight and blood pressure readings you enter to Apple Health.
+    entitlements:
+      path: Battery/Battery.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        # Lets Apple Health wake the app when new heart rate arrives, so the widget stays current.
+        com.apple.developer.healthkit.background-delivery: true
+        # Shared with the widget, which reads the snapshot the app writes there.
+        com.apple.security.application-groups:
+          - group.com.santiagoalonso.battery
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.santiagoalonso.battery
+        PRODUCT_NAME: battery
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+  BatteryWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - BatteryWidget
+      - Shared
+    info:
+      path: BatteryWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Battery
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: BatteryWidget/BatteryWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.santiagoalonso.battery
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.santiagoalonso.battery.widget
+        PRODUCT_NAME: BatteryWidget
+        TARGETED_DEVICE_FAMILY: "1"
+        # WidgetKit calls the timeline provider off the main actor.
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+  BatteryTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - BatteryTests
+    dependencies:
+      - target: Battery
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.santiagoalonso.battery.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/battery.app/battery"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Battery:
+    build:
+      targets:
+        Battery: all
+        BatteryTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - BatteryTests

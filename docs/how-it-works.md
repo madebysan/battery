@@ -1,0 +1,40 @@
+# How Battery works
+
+Reference detail for the [README](../README.md): the pages, the three formulas, notifications, widgets and tests.
+
+## Pages
+
+- **Today:** the page the app opens on. One headline for the day, one line on what stands out, and six tiles that each open their page.
+- **Battery:** a 0 to 100 energy level through the day, one bar per half hour, with what charged it and what drained it.
+- **Stress:** a 0 to 100 score with low, medium and high zones, a bar per half hour, and the time spent in each zone.
+- **Sleep:** a 0 to 100 score, the night's stages and the overnight vitals.
+- **Steps, heart and weight:** the day's values with history, and a ruler for quick weight entry that writes to Apple Health.
+- **Blood pressure:** opened from the heart page. The day's readings with awake and asleep averages, weekly averages, and manual entry that writes to Apple Health.
+
+Rows open history pages for the last 30 or 60 days. Tapping the date opens a ruler of days and the choice of one day, 7 days or 30.
+
+## The formulas
+
+All three are the app's own and untested. Every constant is in `Battery/Model/Tuning.swift` and can be changed live on the Tuning screen; the formulas are in `Battery/Engine/Engine.swift`.
+
+- **Stress** is scored for 5-minute blocks in which you are awake and still. A heart-rate score runs from 0 at your sleeping heart rate, through your usual still level, to 100 well above it. When the watch has just taken an HRV reading, a second score from HRV against your usual waking HRV takes a share, fading over half an hour. Sleep, movement and the minutes after a workout are not scored.
+- **Battery** charges during sleep, fastest when it is low and in deep sleep, and a little during calm rest. It drains with every waking block, more with stress and with active energy burned. The drain is scaled so a typical day of yours takes off about 60 points.
+- **Sleep score** is up to 50 points for time asleep against a goal, 30 for going to bed near your usual time, and 20 for few interruptions.
+
+Baselines (sleeping and still heart rate, waking HRV, usual bedtime) are learned from the two months of history the app loads. The Diagnostics screen shows what the watch actually delivered.
+
+## Notifications
+
+Four, all optional and made on the phone: a morning note on your night and where your battery starts, an evening note on the day, a late-afternoon battery tip, and one when stress has been high for a while.
+
+## Widgets
+
+Seven: Headline, Six tiles, Where it is heading, Battery and stress, Through the day (which changes at 11 AM and 6 PM), and two for the Lock Screen. Settings › Widget preview shows each with the current numbers.
+
+## Tests
+
+```bash
+xcodebuild -project battery.xcodeproj -scheme Battery -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' -parallel-testing-enabled NO test
+```
+
+The tests cover the formulas on synthetic days: a normal day, a workout, a calm rest that is not logged, a stressful afternoon, a night with no data, and a run of short nights. They also run every page's words against invented people whose data reaches Apple Health in different shapes (a ring, two sleep sources, a new watch, no wearable at all), and cover the rules behind the Today page, the notifications and the widgets.

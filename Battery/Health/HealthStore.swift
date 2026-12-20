@@ -1,0 +1,309 @@
+import Foundation
+import HealthKit
+
+/// The only code that talks to Apple Health. It reads readings into plain `RawData`
+/// and writes one thing back: a weight entry.
+final class HealthStore {
+    private let store = HKHealthStore()
+    private var observers: [HKObserverQuery] = []
+
+    static var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
+
+    private let bpm = HKUnit.count().unitDivided(by: .minute())
+
+    /// Everything Apple Health can share, asked for once, so a later feature never needs a new permission.
+    /// The app reads only what its screens use; the rest is permission held in reserve.
+    ///
+    /// Left out because the system does not allow them in this request:
+    /// - clinical records, which need their own entitlement and usage text;
+    /// - vision prescriptions and medications, which are approved item by item;
+    /// - correlations (blood pressure, food), which are covered by their component types.
+    private let readTypes: Set<HKObjectType> = {
+        var types: Set<HKObjectType> = []
+        for id in AllHealthTypes.quantity {
+            if let t = HKObjectType.quantityType(forIdentifier: HKQuantityTypeIdentifier(rawValue: id)) { types.insert(t) }
+        }
+        for id in AllHealthTypes.category {
+            if let t = HKObjectType.categoryType(forIdentifier: HKCategoryTypeIdentifier(rawValue: id)) { types.insert(t) }
+        }
+        for id in AllHealthTypes.characteristic {
+            if let t = HKObjectType.characteristicType(forIdentifier: HKCharacteristicTypeIdentifier(rawValue: id)) { types.insert(t) }
+        }
+        for id in AllHealthTypes.scoredAssessment {
+            types.insert(HKScoredAssessmentType(HKScoredAssessmentTypeIdentifier(rawValue: id)))
+        }
+        types.insert(HKObjectType.workoutType())
+        types.insert(HKObjectType.activitySummaryType())
+        types.insert(HKObjectType.audiogramSampleType())
+        types.insert(HKObjectType.electrocardiogramType())
+        types.insert(HKObjectType.stateOfMindType())
+        types.insert(HKSeriesType.workoutRoute())
+        types.insert(HKSeriesType.heartbeat())
+        return types
+    }()
+
+    /// The only things the app writes: a weight or a blood pressure reading the user typed in.
+    private var writeTypes: Set<HKSampleType> {
+        [HKQuantityType(.bodyMass), HKQuantityType(.bloodPressureSystolic), HKQuantityType(.bloodPressureDiastolic)]
+    }
+
+    /// True when the system permission sheet has not been shown yet.
+    func needsAccessRequest() async -> Bool {
+        guard Self.isAvailable else { return false }
+        let status = try? await store.statusForAuthorizationRequest(toShare: writeTypes, read: readTypes)
+        return status != .unnecessary
+    }
+
+    func requestAccess() async throws {
+        try await store.requestAuthorization(toShare: writeTypes, read: readTypes)
+    }
+
+    // MARK: - Reading
+
+    /// `weightYear` reaches back a year for weight, which is sparse. The frequent today-only read passes false.
+    func load(from: Date, to: Date, calendar: Calendar, weightYear: Bool = true) async throws -> RawData {
+        var raw = RawData(from: from, to: to)
+        let anchor = calendar.startOfDay(for: from)
+        let range = HKQuery.predicateForSamples(withStart: from, end: to)
+
+        // Heart rate per 5-minute block. Statistics keep this bounded even through workouts,
+        // where the watch records a reading every few seconds.
+        let hr = try await statistics(.heartRate, range, anchor, [.discreteAverage, .discreteMin, .discreteMax])
+        raw.hr = hr.compactMap { s in
+            guard let avg = s.averageQuantity()?.doubleValue(for: bpm) else { return nil }
+            return HRBucket(start: s.startDate, avg: avg,
+                            min: s.minimumQuantity()?.doubleValue(for: bpm) ?? avg,
+                            max: s.maximumQuantity()?.doubleValue(for: bpm) ?? avg)
+        }
+
+        // Sums go through statistics too, so steps counted by both iPhone and Watch are not doubled.
+        raw.steps = try await statistics(.stepCount, range, anchor, .cumulativeSum).compactMap { s in
+            s.sumQuantity().map { QtyBucket(start: s.startDate, value: $0.doubleValue(for: .count())) }
+        }
+        raw.energy = try await statistics(.activeEnergyBurned, range, anchor, .cumulativeSum).compactMap { s in
+            s.sumQuantity().map { QtyBucket(start: s.startDate, value: $0.doubleValue(for: .kilocalorie())) }
+        }
+
+        raw.hrv = try await samples(.heartRateVariabilitySDNN, range).map {
+            PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: .secondUnit(with: .milli)))
+        }
+        raw.rhr = try await samples(.restingHeartRate, range).map {
+            PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: bpm))
+        }
+        raw.resp = try await samples(.respiratoryRate, range).map {
+            PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: bpm))
+        }
+
+        raw.spo2 = try await samples(.oxygenSaturation, range).map {
+            PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: .percent()) * 100)
+        }
+
+        // One value per night from watches that measure it (Series 8 and later), dated when the night ended.
+        raw.wristTemp = try await samples(.appleSleepingWristTemperature, range).map {
+            PointSample(date: $0.endDate, value: $0.quantity.doubleValue(for: .degreeFahrenheit()))
+        }
+
+        // Weight is sparse, so look back a full year.
+        let weightFrom = weightYear ? calendar.date(byAdding: .year, value: -1, to: to) ?? from : from
+        raw.weight = try await samples(.bodyMass, HKQuery.predicateForSamples(withStart: weightFrom, end: to)).map {
+            PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: .pound()))
+        }
+
+        raw.sleep = try await sleep(range, calendar: calendar)
+
+        // Blood pressure is stored as two readings taken at the same moment; pair them by time.
+        let mmHg = HKUnit.millimeterOfMercury()
+        let diastolic = try await samples(.bloodPressureDiastolic, range)
+        let diastolicByTime = Dictionary(diastolic.map { ($0.startDate, $0.quantity.doubleValue(for: mmHg)) }, uniquingKeysWith: { a, _ in a })
+        raw.pressure = try await samples(.bloodPressureSystolic, range).compactMap { s in
+            diastolicByTime[s.startDate].map {
+                PressureReading(date: s.startDate, systolic: s.quantity.doubleValue(for: mmHg), diastolic: $0)
+            }
+        }
+
+        let workouts = try await HKSampleQueryDescriptor(
+            predicates: [.workout(range)], sortDescriptors: [SortDescriptor(\.startDate)]
+        ).result(for: store)
+        raw.workouts = workouts.map { WorkoutSpan(start: $0.startDate, end: $0.endDate) }
+
+        let latest = try await HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: HKQuantityType(.heartRate), predicate: range)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)], limit: 1
+        ).result(for: store)
+        raw.latestHR = latest.first.map { PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: bpm)) }
+        return raw
+    }
+
+    private func statistics(_ id: HKQuantityTypeIdentifier, _ range: NSPredicate, _ anchor: Date,
+                            _ options: HKStatisticsOptions) async throws -> [HKStatistics] {
+        let descriptor = HKStatisticsCollectionQueryDescriptor(
+            predicate: .quantitySample(type: HKQuantityType(id), predicate: range),
+            options: options, anchorDate: anchor, intervalComponents: DateComponents(minute: 5))
+        return try await descriptor.result(for: store).statistics()
+    }
+
+    private func samples(_ id: HKQuantityTypeIdentifier, _ range: NSPredicate) async throws -> [HKQuantitySample] {
+        try await HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: HKQuantityType(id), predicate: range)],
+            sortDescriptors: [SortDescriptor(\.startDate)]
+        ).result(for: store)
+    }
+
+    private func sleep(_ range: NSPredicate, calendar: Calendar) async throws -> [SleepSegment] {
+        let all = try await HKSampleQueryDescriptor(
+            predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: range)],
+            sortDescriptors: [SortDescriptor(\.startDate)]
+        ).result(for: store)
+        // Several apps can write sleep. On a night the Apple Watch recorded, use only its samples so the night is
+        // not double counted. Decided night by night, so a night the watch was off still counts from another source.
+        func isWatch(_ s: HKCategorySample) -> Bool { s.sourceRevision.productType?.hasPrefix("Watch") == true }
+        func night(_ s: HKCategorySample) -> Date { RawIndex.wakeDay(for: s.startDate, calendar: calendar) }
+        let watchNights = Set(all.filter(isWatch).map(night))
+        return all.filter { isWatch($0) || !watchNights.contains(night($0)) }.compactMap { s in
+            let stage: SleepStage? = switch HKCategoryValueSleepAnalysis(rawValue: s.value) {
+            case .inBed: .inBed
+            case .awake: .awake
+            case .asleepCore: .core
+            case .asleepDeep: .deep
+            case .asleepREM: .rem
+            case .asleepUnspecified: .unspecified
+            default: nil
+            }
+            return stage.map { SleepSegment(start: s.startDate, end: s.endDate, stage: $0) }
+        }
+    }
+
+    // MARK: - The wider export
+
+    /// Everything Apple Health holds between two dates, as a figure a day per measure, into `archive`.
+    /// `from` nil means all of it. A measure that cannot be read is named in `skipped` and the rest carry on.
+    /// `progress` is told how many measures are done, of how many.
+    func fill(_ archive: inout HealthArchive, calendar: Calendar, progress: @escaping @MainActor (Int, Int, String) -> Void) async {
+        let range = HKQuery.predicateForSamples(withStart: archive.from, end: archive.to)
+        let anchor = calendar.startOfDay(for: archive.to)
+        let quantities = AllHealthTypes.quantity.compactMap { id in HKObjectType.quantityType(forIdentifier: HKQuantityTypeIdentifier(rawValue: id)).map { (id, $0) } }
+        let categories = AllHealthTypes.category.compactMap { id in HKObjectType.categoryType(forIdentifier: HKCategoryTypeIdentifier(rawValue: id)).map { (id, $0) } }
+            .filter { $0.1.identifier != HKCategoryTypeIdentifier.sleepAnalysis.rawValue }
+        let total = quantities.count + categories.count + 2
+        var done = 0
+        func step(_ name: String) { done += 1; progress(done, total, name) }
+        let units = (try? await store.preferredUnits(for: Set(quantities.map(\.1)))) ?? [:]
+
+        for (id, type) in quantities {
+            // Cancel stops between measures; what was read so far is dropped by the caller.
+            if Task.isCancelled { return }
+            let name = HealthArchive.name(id)
+            defer { step(name) }
+            guard let unit = units[type] else { archive.skipped.append(name); continue }
+            let sum = type.aggregationStyle == .cumulative
+            // Apple Health hands percentages over as fractions (0.97). The file says "%", so it holds 97.
+            let scale: Double = unit == .percent() ? 100 : 1
+            do {
+                let stats = try await HKStatisticsCollectionQueryDescriptor(
+                    predicate: .quantitySample(type: type, predicate: range),
+                    options: sum ? .cumulativeSum : [.discreteAverage, .discreteMin, .discreteMax],
+                    anchorDate: anchor, intervalComponents: DateComponents(day: 1)).result(for: store).statistics()
+                let rows: [[Double]] = stats.compactMap { s in
+                    let day = s.startDate.timeIntervalSince1970.rounded()
+                    if sum { return s.sumQuantity().map { [day, $0.doubleValue(for: unit) * scale] } }
+                    guard let average = s.averageQuantity()?.doubleValue(for: unit) else { return nil }
+                    return [day, average * scale, (s.minimumQuantity()?.doubleValue(for: unit) ?? average) * scale,
+                            (s.maximumQuantity()?.doubleValue(for: unit) ?? average) * scale]
+                }
+                guard !rows.isEmpty else { continue }
+                archive.daily[name] = HealthArchive.Series(unit: unit.unitString, kind: sum ? "sum" : "average",
+                                                           columns: sum ? ["day", "sum"] : ["day", "average", "lowest", "highest"], rows: rows)
+            } catch {
+                archive.skipped.append(name)
+            }
+        }
+
+        for (id, type) in categories {
+            if Task.isCancelled { return }
+            let name = HealthArchive.name(id)
+            defer { step(name) }
+            do {
+                let samples = try await HKSampleQueryDescriptor(predicates: [.categorySample(type: type, predicate: range)],
+                                                                sortDescriptors: [SortDescriptor(\.startDate)]).result(for: store)
+                guard !samples.isEmpty else { continue }
+                var byDay: [Date: (count: Double, minutes: Double)] = [:]
+                for s in samples {
+                    let day = calendar.startOfDay(for: s.startDate)
+                    byDay[day, default: (0, 0)].count += 1
+                    byDay[day, default: (0, 0)].minutes += s.endDate.timeIntervalSince(s.startDate) / 60
+                }
+                archive.events[name] = HealthArchive.Series(unit: "count, min", kind: "events", columns: ["day", "count", "minutes"],
+                    rows: byDay.sorted { $0.key < $1.key }.map { [$0.key.timeIntervalSince1970.rounded(), $0.value.count, $0.value.minutes] })
+            } catch {
+                archive.skipped.append(name)
+            }
+        }
+
+        if let segments = try? await sleep(range, calendar: calendar) {
+            archive.sleep.rows = segments.map { [$0.start.timeIntervalSince1970.rounded(), $0.end.timeIntervalSince1970.rounded(), HealthArchive.stageNumber($0.stage)] }
+        } else {
+            archive.skipped.append("SleepAnalysis")
+        }
+        step("Sleep")
+        if let workouts = try? await HKSampleQueryDescriptor(predicates: [.workout(range)], sortDescriptors: [SortDescriptor(\.startDate)]).result(for: store) {
+            archive.workouts.rows = workouts.map {
+                [$0.startDate.timeIntervalSince1970.rounded(), $0.endDate.timeIntervalSince1970.rounded(),
+                 Double($0.workoutActivityType.rawValue), $0.endDate.timeIntervalSince($0.startDate) / 60]
+            }
+        } else {
+            archive.skipped.append("Workouts")
+        }
+        step("Workouts")
+    }
+
+    // MARK: - Writing
+
+    func saveWeight(pounds: Double, date: Date) async throws {
+        let sample = HKQuantitySample(type: HKQuantityType(.bodyMass),
+                                      quantity: HKQuantity(unit: .pound(), doubleValue: pounds),
+                                      start: date, end: date)
+        try await store.save(sample)
+    }
+
+    /// Saved the way Apple Health expects: one blood pressure entry holding both numbers.
+    func savePressure(systolic: Double, diastolic: Double, date: Date) async throws {
+        let mmHg = HKUnit.millimeterOfMercury()
+        let sys = HKQuantitySample(type: HKQuantityType(.bloodPressureSystolic),
+                                   quantity: HKQuantity(unit: mmHg, doubleValue: systolic), start: date, end: date)
+        let dia = HKQuantitySample(type: HKQuantityType(.bloodPressureDiastolic),
+                                   quantity: HKQuantity(unit: mmHg, doubleValue: diastolic), start: date, end: date)
+        let reading = HKCorrelation(type: HKCorrelationType(.bloodPressure), start: date, end: date, objects: [sys, dia])
+        try await store.save(reading)
+    }
+
+    // MARK: - Change notice
+
+    /// Calls back on the main actor whenever the watch hands over new readings. Heart rate comes first;
+    /// sleep, HRV, breathing, oxygen, resting heart rate and wrist temperature often land minutes later,
+    /// so each is watched. With background delivery on, Apple Health also wakes the app, at most about hourly.
+    /// The system is told the work is finished only after `onChange` returns.
+    /// `onChange` is told whether it was sleep that arrived, since a night can reach back before today.
+    func observeNewReadings(_ onChange: @escaping @MainActor @Sendable (_ sleep: Bool) async -> Void) {
+        guard observers.isEmpty, Self.isAvailable else { return }
+        let types: [HKSampleType] = [
+            HKQuantityType(.heartRate), HKQuantityType(.heartRateVariabilitySDNN), HKQuantityType(.restingHeartRate),
+            HKQuantityType(.respiratoryRate), HKQuantityType(.oxygenSaturation), HKQuantityType(.appleSleepingWristTemperature),
+            HKCategoryType(.sleepAnalysis),
+        ]
+        for type in types {
+            let isSleep = type is HKCategoryType
+            let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, _ in
+                // HealthKit's completion handler is not marked Sendable, but it is documented as safe to call
+                // from any thread and is called exactly once here, so handing it to the task is sound.
+                nonisolated(unsafe) let finished = completion
+                Task { @MainActor in
+                    await onChange(isSleep)
+                    finished()
+                }
+            }
+            observers.append(query)
+            store.execute(query)
+            store.enableBackgroundDelivery(for: type, frequency: .hourly) { _, _ in }
+        }
+    }
+}

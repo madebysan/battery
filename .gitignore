@@ -1,0 +1,19 @@
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+.env*
+work/
+_archived/
+.claude/settings.local.json
+
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcresult
+*.trace
+*.ipa
+*.dSYM/
+
+# A health export saved into the project by mistake must never be committed
+battery-export-*.json

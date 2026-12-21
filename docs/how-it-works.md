@@ -18,8 +18,8 @@ Rows open history pages for the last 30 or 60 days. Tapping the date opens a rul
 All three are the app's own and untested. Every constant is in `Battery/Model/Tuning.swift` and can be changed live on the Tuning screen; the formulas are in `Battery/Engine/Engine.swift`.
 
 - **Stress** is scored for 5-minute blocks in which you are awake and still. A heart-rate score runs from 0 at your sleeping heart rate, through your usual still level, to 100 well above it. When the watch has just taken an HRV reading, a second score from HRV against your usual waking HRV takes a share, fading over half an hour. Sleep, movement and the minutes after a workout are not scored.
-- **Battery** charges during sleep, fastest when it is low and in deep sleep, and a little during calm rest. It drains with every waking block, more with stress and with active energy burned. The drain is scaled so a typical day of yours takes off about 60 points.
-- **Sleep score** is up to 50 points for time asleep against a goal, 30 for going to bed near your usual time, and 20 for few interruptions.
+- **Battery** charges during sleep, fastest when it is low and in deep sleep, and less after a night that restored less. Fifteen minutes or more of calm, still rest also recharges it, about 5 points for 20 minutes; rests are shown in teal on the day chart and named in the reading. It drains with every waking block, more with stress and with active energy burned. The drain is scaled so a typical day of yours takes off about 70 points, so a stressful day falls faster and a calm one slower.
+- **Sleep score** is up to 40 points for time asleep against a goal, 25 for going to bed near your usual time, 15 for few interruptions, and 20 for how restoring the night was: deep sleep, overnight HRV and sleeping heart rate against your own usual. A less restoring night also charges the battery less, down to 70% of a full charge.
 
 Baselines (sleeping and still heart rate, waking HRV, usual bedtime) are learned from the two months of history the app loads. The Diagnostics screen shows what the watch actually delivered.
 

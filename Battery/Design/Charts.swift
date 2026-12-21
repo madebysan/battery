@@ -106,6 +106,8 @@ struct HalfHour: Identifiable {
     /// True when none of it has happened yet.
     let isFuture: Bool
     let asleep: Bool
+    /// Some of it was calm rest that recharged.
+    let resting: Bool
     /// Mostly without a measurement: the watch was off, or the night was estimated.
     let missing: Bool
     /// The average of the scored blocks. Nil when none was scored: asleep, moving, or no reading.
@@ -131,6 +133,7 @@ struct HalfHour: Identifiable {
         start = blocks.first?.start ?? .distantPast
         isFuture = past.isEmpty
         asleep = past.filter { $0.kind == .sleep }.count * 2 > past.count
+        resting = past.contains(where: \.resting)
         missing = !past.isEmpty && past.filter(\.isMissing).count * 2 > past.count
         stress = past.compactMap(\.stress).mean
         heartRate = past.compactMap(\.hr).mean
@@ -172,11 +175,11 @@ private func capsule(_ half: HalfHour, height: Double, fill: Color) -> some Char
 }
 
 /// A figure written over a capsule: the peak, the waking level, the level now.
-private func capsuleFigure(_ half: HalfHour, _ value: Double) -> some ChartContent {
+private func capsuleFigure(_ half: HalfHour, _ value: Double, label: String? = nil) -> some ChartContent {
     PointMark(x: .value("Time", half.middle), y: .value("Value", value))
         .opacity(0)
         .annotation(position: .top, spacing: 1) {
-            Text(Fmt.whole(value)).font(Glow.serif(14)).foregroundStyle(Glow.ink)
+            Text(label ?? Fmt.whole(value)).font(Glow.serif(14)).foregroundStyle(Glow.ink)
         }
 }
 
@@ -257,15 +260,29 @@ struct BatteryDayChart: View {
 
     private func readout(_ half: HalfHour?) -> (String, String)? {
         guard let half else { return nil }
-        let second = half.isFuture ? "forecast" : half.stress.map { "Stress \(Fmt.whole($0))" } ?? half.state
+        let second = half.isFuture ? "forecast" : half.resting ? "resting" : half.stress.map { "Stress \(Fmt.whole($0))" } ?? half.state
         return (half.title, "Battery \(Fmt.whole(half.battery)) · \(second)")
     }
 
     private func color(_ half: HalfHour, picked: Date?) -> Color {
         if half.isFuture { return picked == half.start ? hollowPicked : hollow }
-        let base = half.asleep ? Glow.asleep : Glow.batteryColor(half.battery)
+        // Rest takes the calm colour, so a break that recharged stands out from the drain around it.
+        let base = half.asleep ? Glow.asleep : half.resting ? Glow.stressColor(.low) : Glow.batteryColor(half.battery)
         let strong = picked == nil || picked == half.start
         return base.opacity((half.missing ? 0.45 : 1) * (strong ? 1 : Glow.dimmed))
+    }
+
+    /// Rests worth two points or more carry what they gave, over the half hour each ended in; never two figures
+    /// within an hour of each other, and the bigger rest keeps its place.
+    private func restFigures(past: [HalfHour], wake: HalfHour?) -> [(half: HalfHour, gained: Double)] {
+        var out: [(half: HalfHour, gained: Double)] = []
+        for rest in day.restStretches.filter({ $0.gained >= 2 }).sorted(by: { $0.gained > $1.gained }) {
+            let end = rest.start.addingTimeInterval(rest.minutes * 60 - 1)
+            guard let half = capsule(under: end, in: past), half.start != wake?.start,
+                  !out.contains(where: { abs($0.half.start.timeIntervalSince(half.start)) < 3600 }) else { continue }
+            out.append((half, rest.gained))
+        }
+        return out
     }
 
     private func showNow(_ latest: HalfHour, _ wake: HalfHour?) -> Bool {
@@ -282,9 +299,15 @@ struct BatteryDayChart: View {
         let latest = past.last
         let picked = capsule(under: pick, in: halves)
         let reading = readout(picked)
+        // Each rest that gave at least a point carries what it gave, over the half hour it ended in.
+        let rests = restFigures(past: past, wake: wake)
+        // A rest close to now carries its figure instead of the level: the level is already the page's big number.
+        let restNearNow = latest.map { now in rests.contains { abs(now.start.timeIntervalSince($0.half.start)) <= 3600 } } ?? false
         VStack(alignment: .leading, spacing: 6) {
             ChartReadout(title: reading?.0, detail: reading?.1,
-                         key: [("Charging asleep", Glow.asleep), ("Draining", latest.map { Glow.batteryColor($0.battery) } ?? Glow.ink)]
+                         key: [("Charging asleep", Glow.asleep)]
+                             + (day.restMin > 0 ? [("Resting", Glow.stressColor(.low))] : [])
+                             + [("Draining", latest.map { Glow.batteryColor($0.battery) } ?? Glow.ink)]
                              + (day.isToday ? [("Forecast", Glow.ink.opacity(0.18))] : []))
             Chart {
                 ForEach(halves) { half in
@@ -292,7 +315,8 @@ struct BatteryDayChart: View {
                 }
                 if let wake { capsuleFigure(wake, wake.battery) }
                 // Today's level, unless it would sit on top of the waking figure.
-                if let latest, showNow(latest, wake) { capsuleFigure(latest, latest.battery) }
+                if let latest, !restNearNow, showNow(latest, wake) { capsuleFigure(latest, latest.battery) }
+                ForEach(rests, id: \.half.start) { rest in capsuleFigure(rest.half, rest.half.battery, label: "+\(Fmt.whole(rest.gained))") }
                 scrubLine(picked?.middle)
             }
             .chartXScale(domain: day.day...day.dayEnd)

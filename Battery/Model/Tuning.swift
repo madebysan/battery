@@ -25,16 +25,17 @@ nonisolated struct Tuning: Codable, Equatable, Sendable {
     var deepWeight: Double = 1.4
     var remWeight: Double = 1.2
     var coreWeight: Double = 0.9
-    var restRate: Double = 0.002        // same, for calm still blocks while awake
-    var restBelow: Double = 20          // stress under this recharges instead of draining
+    var restRate: Double = 0.025        // same, for calm rest while awake: about +5 for 20 minutes at a level of 50
+    var restBelow: Double = 25          // stress under this counts as calm: heart rate settled near or below your usual still level
+    var restBlocks: Double = 3          // calm still blocks in a row before rest starts recharging (3 = 15 minutes)
 
     // Battery: draining (points per 5-minute block)
     var idleDrain: Double = 0.12
-    var stressDrain: Double = 0.5       // multiplied by stress / 100
+    var stressDrain: Double = 0.8       // multiplied by stress / 100
     var activityDrain: Double = 0.1     // flat part for a moving block; most of the cost is the energy burned
     var kcalDrain: Double = 0.04        // per active kcal in the block
     var slowBelow: Double = 25          // draining slows under this level
-    var targetDailyDrain: Double = 60   // what a typical day should take off
+    var targetDailyDrain: Double = 70   // what a typical day should take off
 
     // Sleep score
     // 8 hours came closer to Apple's own sleep score than 7.5 did.
@@ -45,7 +46,7 @@ nonisolated struct Tuning: Codable, Equatable, Sendable {
     var wakeUpsFree: Double = 2         // wake-ups in a night that cost nothing
 
     /// Which set of defaults a saved copy was made under. See `init(from:)`.
-    var formulaVersion: Double = 2
+    var formulaVersion: Double = 3
     var bedtimeToleranceMin: Double = 120
     var interruptionFullMin: Double = 75
 
@@ -93,6 +94,7 @@ nonisolated extension Tuning {
         coreWeight = value(.coreWeight, d.coreWeight)
         restRate = value(.restRate, d.restRate)
         restBelow = value(.restBelow, d.restBelow)
+        restBlocks = value(.restBlocks, d.restBlocks)
         idleDrain = value(.idleDrain, d.idleDrain)
         stressDrain = value(.stressDrain, d.stressDrain)
         activityDrain = value(.activityDrain, d.activityDrain)
@@ -116,6 +118,15 @@ nonisolated extension Tuning {
             moved(&lowMax, from: 30, to: d.lowMax)
             moved(&activityDrain, from: 0.35, to: d.activityDrain)
             moved(&kcalDrain, from: 0.03, to: d.kcalDrain)
+        }
+        // Version 3: a typical day drains 70, not 60, and calm rest recharges at a rate you can notice.
+        if value(.formulaVersion, 1) < 3 {
+            if targetDailyDrain == 60 { targetDailyDrain = d.targetDailyDrain }
+            // Calm rest recharges for real: a 20-minute rest is worth about 5 points, not a fraction of one.
+            if restRate == 0.002 { restRate = d.restRate }
+            if restBelow == 20 { restBelow = d.restBelow }
+            // Stress weighs more, so a stressful day falls faster than a calm one.
+            if stressDrain == 0.5 { stressDrain = d.stressDrain }
         }
     }
 }

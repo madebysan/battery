@@ -5,7 +5,7 @@
 <p>An iPhone app that turns Apple Watch data into an energy level, a stress score and a sleep score.<br>
 Everything is worked out on the phone from Apple Health.</p>
 
-<p><strong>Version 0.1.2</strong> · iOS 26 · iPhone</p>
+<p><strong>Version 0.2.0</strong> · iOS 26 · iPhone</p>
 
 <p>
   <img src="https://img.shields.io/badge/Swift-f05138" alt="Swift">
@@ -26,7 +26,7 @@ Battery reads what an Apple Watch writes to Apple Health and shows how much ener
 
 The app opens on Today: one headline for the day and six tiles for battery, stress, sleep, steps, heart rate and weight. Swipe between pages, or use the round button at the bottom right. Each page leads with one number, a short reading written by fixed rules, and charts you can press and hold.
 
-Stress is scored only while you are awake and still, from heart rate and heart rate variability against your own usual levels. The battery charges in sleep and calm rest, drains with stress and movement, and carries over from one day to the next. The sleep score comes from duration, bedtime consistency and interruptions.
+Stress is scored only while you are awake and still, from heart rate and heart rate variability against your own usual levels. The battery charges in sleep and calm rest, drains with stress and movement, and carries over from one day to the next. The sleep score comes from duration, bedtime consistency, interruptions and how restoring the night was.
 
 Those three are the app's own formulas, and a Tuning screen in Settings changes their constants live. There are seven widgets and four optional notifications, all made on the phone. The pages, formulas and tests are described in [docs/how-it-works.md](docs/how-it-works.md).
 

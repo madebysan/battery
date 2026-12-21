@@ -186,6 +186,10 @@ nonisolated enum Engine {
 
         let nights = days.compactMap { computeSleep(day: $0, idx: idx, t: t, priorBeds: []) }
         base.nights = nights.count
+        let staged = nights.filter { $0.deepMin > 0 && $0.asleepMin > 120 }
+        if staged.count >= 5 { base.deepShare = staged.map { $0.deepMin / $0.asleepMin }.median }
+        let hrvNights = nights.compactMap(\.hrv)
+        if hrvNights.count >= 5 { base.nightHRV = hrvNights.median }
         if nights.count >= 3 {
             base.bedRelMin = nights.map(\.bedRelMin).median ?? base.bedRelMin
             base.wakeRelMin = nights.map(\.wakeRelMin).median ?? base.wakeRelMin
@@ -247,6 +251,10 @@ nonisolated enum Engine {
         if let night = typicalNight(wakeDay: day) { estimated.append(night); r.nightEstimated = true }
         if let night = typicalNight(wakeDay: dayEnd) { estimated.append(night) }
 
+        // The night is scored first: how restoring it was sets how much of its sleep charges the battery.
+        r.sleep = computeSleep(day: day, idx: idx, t: t, priorBeds: priorBeds, base: base)
+        let night = r.sleep.map { ($0.bedtime..<$0.wake, $0.chargeFactor) }
+
         var level = startLevel
         var projected: Double?
         let tonightBed = dayEnd.addingTimeInterval(base.bedRelMin * 60)
@@ -260,6 +268,9 @@ nonisolated enum Engine {
         // The latest still block that had a real reading. A watch at rest often skips a 5-minute block,
         // so that reading stands in for the next `carryBlocks` blocks instead of counting them as "watch off".
         var lastStill: (index: Int, hr: Double)?
+        // Calm still blocks in a row. Rest recharges only once the run is long enough to be a real rest, so a
+        // calm minute here and there in an ordinary day does not add up to a charge.
+        var calmRun = 0
         // The HRV readings taken so far while still, newest last.
         var recentHRV: [(index: Int, value: Double)] = []
 
@@ -314,12 +325,14 @@ nonisolated enum Engine {
                 // (REM runs above the night's middle), so those are left alone.
                 let light = stage == .core || stage == .unspecified
                 let restless = light && (bucket?.avg ?? 0) > base.sleepHR + 8 ? 0.7 : 1.0
-                delta = (100 - level) * t.sleepRate * weight * restless
+                let quality = night.map { $0.0.contains(mid) ? $0.1 : 1 } ?? 1
+                delta = (100 - level) * t.sleepRate * weight * restless * quality
                 r.chargedSleep += delta
                 prevStress = nil
                 lastStill = nil
                 recentHRV.removeAll()
                 cooldown = 0
+                calmRun = 0
                 // Only morning sleep sets the wake level; sleep after 2 PM belongs to tomorrow's night.
                 if i < n * 7 / 12 { lastSleepIndex = i }
             } else if idx.workout.contains(k) || steps >= t.activitySteps || kcal >= t.activityKcal {
@@ -327,6 +340,7 @@ nonisolated enum Engine {
                 delta = -(t.activityDrain + t.kcalDrain * kcal) * base.drainScale * slow
                 r.drainedActivity -= delta
                 r.activityMin += 5
+                calmRun = 0
                 prevStress = nil
                 lastStill = nil
                 cooldown = max(0, Int(t.settleBlocks))
@@ -334,6 +348,7 @@ nonisolated enum Engine {
                 // Just after moving or a workout: heart rate is still settling, so it is not scored as stress,
                 // and it costs what sitting costs, not what exercise does.
                 cooldown = max(0, cooldown - 1)
+                calmRun = 0
                 b.kind = .activity
                 delta = -t.idleDrain * base.drainScale * slow
                 r.drainedIdle -= delta
@@ -356,6 +371,8 @@ nonisolated enum Engine {
                     }
                 }
                 var s = stress(hr: hr, hrv: hrv, freshness: fresh, still: hour < 14 ? base.stillMorning : base.stillEvening, base: base, t: t)
+                // Calm is judged on the block itself, before smoothing, so a calm moment does not carry over into the next.
+                let calmNow = s < t.restBelow
                 if let prevStress { s = prevStress + t.smoothing * (s - prevStress) }
                 b.stress = s
                 prevStress = s
@@ -365,10 +382,17 @@ nonisolated enum Engine {
                 case .medium: r.medMin += 5
                 case .high: r.highMin += 5
                 }
-                if s < t.restBelow {
-                    delta = (100 - level) * t.restRate * (1 - s / t.restBelow)
-                    r.chargedRest += delta
+                if calmNow, s < t.restBelow {
+                    calmRun += 1
+                    if Double(calmRun) >= t.restBlocks {
+                        // The calmer, the faster: half the rate at the edge of calm, the full rate at its deepest.
+                        delta = (100 - level) * t.restRate * (0.5 + 0.5 * (1 - s / t.restBelow))
+                        r.chargedRest += delta
+                        r.restMin += 5
+                        b.resting = true
+                    }
                 } else {
+                    calmRun = 0
                     let idle = t.idleDrain * base.drainScale * slow
                     let strain = t.stressDrain * s / 100 * base.drainScale * slow
                     delta = -(idle + strain)
@@ -379,6 +403,7 @@ nonisolated enum Engine {
                 // Watch off or no reading: assume an ordinary awake block.
                 delta = -t.idleDrain * 1.6 * base.drainScale * slow
                 r.drainedIdle -= delta
+                calmRun = 0
                 prevStress = nil
             }
 
@@ -397,7 +422,7 @@ nonisolated enum Engine {
             r.batteryLow = startLevel
             // The curve and the sums say the same: level, with nothing charged or drained.
             for i in r.blocks.indices { r.blocks[i].battery = startLevel }
-            (r.drainedIdle, r.drainedStress, r.drainedActivity, r.chargedSleep, r.chargedRest) = (0, 0, 0, 0, 0)
+            (r.drainedIdle, r.drainedStress, r.drainedActivity, r.chargedSleep, r.chargedRest, r.restMin) = (0, 0, 0, 0, 0, 0)
         }
         // A waking level from a guessed night on an empty day is not a reading, so it stays out of "your usual".
         if let i = lastSleepIndex, r.hasReadings || r.isToday { r.wakeLevel = r.blocks[i].battery }
@@ -431,7 +456,6 @@ nonisolated enum Engine {
         r.weight = idx.raw.weight.last(where: { $0.date < dayEnd })?.value
         r.pressure = idx.raw.pressure.filter { $0.date >= day && $0.date < limit }
         r.pressureAsleep = r.pressure.filter { idx.stage[RawIndex.key($0.date)]?.isAsleep == true }
-        r.sleep = computeSleep(day: day, idx: idx, t: t, priorBeds: priorBeds)
         let temp = idx.raw.wristTemp.last(where: { $0.date >= day && $0.date < dayEnd })?.value
         r.vitals = vitals(sleep: r.sleep, appleRHR: r.rhr, wristTemp: temp)
         return r
@@ -465,7 +489,7 @@ nonisolated enum Engine {
     // MARK: - Sleep
 
     /// The main sleep that ends on `day`, scored on Apple's split: 50 duration, 30 bedtime, 20 interruptions.
-    static func computeSleep(day: Date, idx: RawIndex, t: Tuning, priorBeds: [Double]) -> SleepResult? {
+    static func computeSleep(day: Date, idx: RawIndex, t: Tuning, priorBeds: [Double], base: Baselines? = nil) -> SleepResult? {
         let from = day.addingTimeInterval(-6 * 3600), to = day.addingTimeInterval(12 * 3600)
         // Two sources can describe the same night (a ring and an app, say). Laid over each other they are
         // resolved into one line of stages first, or the time asleep would be counted once per source.
@@ -498,15 +522,15 @@ nonisolated enum Engine {
 
         let bedRel = bedtime.timeIntervalSince(day) / 60
         let durationPts = Int(durationPoints(asleepMin: asleepMin, t: t).rounded())
-        var bedtimePts = 30
+        var bedtimePts = Int(SleepResult.bedtimeMax)
         let recent = Array(priorBeds.suffix(13))
         if recent.count >= 3, let usual = recent.median {
             let off = max(0, abs(bedRel - usual) - 15)
-            bedtimePts = Int((30 * max(0, 1 - off / max(1, t.bedtimeToleranceMin))).rounded())
+            bedtimePts = Int((SleepResult.bedtimeMax * max(0, 1 - off / max(1, t.bedtimeToleranceMin))).rounded())
         }
-        // Fourteen points for time awake, six for how often the night was broken.
-        let awakePart = 14 * max(0, 1 - awakeMin / max(1, t.interruptionFullMin))
-        let brokenPart = 6 * max(0, 1 - max(0, Double(wakeCount) - t.wakeUpsFree) / 4)
+        // Seven tenths of the interruption points for time awake, three tenths for how often the night was broken.
+        let awakePart = 0.7 * SleepResult.interruptionMax * max(0, 1 - awakeMin / max(1, t.interruptionFullMin))
+        let brokenPart = 0.3 * SleepResult.interruptionMax * max(0, 1 - max(0, Double(wakeCount) - t.wakeUpsFree) / 4)
         let interruptionPts = Int((awakePart + brokenPart).rounded())
 
         var rates: [Double] = [], lows: [Double] = [], hrPoints: [PointSample] = []
@@ -529,6 +553,9 @@ nonisolated enum Engine {
             hrv: during(idx.raw.hrv).map(\.value).mean,
             bedRelMin: bedRel, wakeRelMin: wake.timeIntervalSince(day) / 60)
         result.usualBedRelMin = recent.count >= 3 ? recent.median : nil
+        let staged = result.deepMin + result.remMin > 0
+        result.restorePts = Int(restorePoints(deepShare: staged ? result.deepMin / max(1, asleepMin) : nil, hrv: result.hrv,
+                                              sleepingHR: result.sleepingHR, base: base).rounded())
         result.hrPoints = hrPoints
         result.hrvPoints = during(idx.raw.hrv)
         result.respPoints = during(idx.raw.resp)
@@ -536,11 +563,22 @@ nonisolated enum Engine {
         return result
     }
 
-    /// Up to 50 points for time asleep. In proportion to the goal down to `shortNightHours`; under that it falls
+    /// Up to 20 points for how restoring the night was, against your own usual: ten for the share of it in deep sleep,
+    /// five for overnight HRV, five for sleeping heart rate. A part with nothing to judge by gives half its points.
+    static func restorePoints(deepShare: Double?, hrv: Double?, sleepingHR: Double?, base: Baselines?) -> Double {
+        func clamp(_ v: Double) -> Double { min(1, max(0, v)) }
+        // A usual deep share around 13% when there is no history yet: the middle of what adults typically get.
+        let deep = deepShare.map { 10 * clamp(($0 / (base?.deepShare ?? 0.13) - 0.4) / 0.6) } ?? 5
+        let hrvPart = hrv.flatMap { h in base?.nightHRV.map { 5 * clamp((h / $0 - 0.75) / 0.25) } } ?? 2.5
+        let hrPart = sleepingHR.flatMap { h in base.map { 5 * clamp(1 - (h - $0.sleepHR) / 8) } } ?? 2.5
+        return deep + hrvPart + hrPart
+    }
+
+    /// Up to 40 points for time asleep. In proportion to the goal down to `shortNightHours`; under that it falls
     /// away faster, reaching nothing at `sleepFloorHours`, so a four-hour night is not scored as half a night.
     static func durationPoints(asleepMin: Double, t: Tuning) -> Double {
         let goal = max(60, t.sleepGoalHours * 60), knee = min(goal, t.shortNightHours * 60), floor = min(knee - 30, t.sleepFloorHours * 60)
-        func plain(_ minutes: Double) -> Double { 50 * min(1, minutes / goal) }
+        func plain(_ minutes: Double) -> Double { SleepResult.durationMax * min(1, minutes / goal) }
         if asleepMin >= knee { return plain(asleepMin) }
         return plain(knee) * max(0, (asleepMin - floor) / max(1, knee - floor))
     }

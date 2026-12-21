@@ -145,6 +145,8 @@ nonisolated struct Block: Sendable, Identifiable {
     var battery: Double
     /// Sleep filled in from the typical night because none was recorded.
     var estimated = false
+    /// A calm, still stretch long enough to recharge (see `Tuning.restBlocks`).
+    var resting = false
     var id: Date { start }
 
     /// No measurement behind this block: the watch was off, or the night was estimated.
@@ -167,13 +169,21 @@ nonisolated struct SleepResult: Sendable {
     var durationPts: Int
     var bedtimePts: Int
     var interruptionPts: Int
+    /// How restoring the night was: deep sleep, overnight HRV and sleeping heart rate against your usual.
+    var restorePts: Int = 0
     var segments: [SleepSegment]
     var sleepingHR: Double?
     var lowestHR: Double?
     var resp: Double?
     var hrv: Double?
 
-    var score: Int { durationPts + bedtimePts + interruptionPts }
+    var score: Int { durationPts + bedtimePts + interruptionPts + restorePts }
+
+    /// The most each part can give. Duration, bedtime and interruptions follow Apple's own sleep score; restoration
+    /// keeps a night with little deep sleep or low HRV from scoring as well as a restoring one.
+    static let durationMax = 40.0, bedtimeMax = 25.0, interruptionMax = 15.0, restoreMax = 20.0
+    /// How much of a night's charge the battery gets: all of it for a fully restoring night, 70% for none.
+    var chargeFactor: Double { 0.7 + 0.3 * Double(restorePts) / Self.restoreMax }
     /// Bedtime as minutes from midnight of the wake day; negative means before midnight.
     var bedRelMin: Double = 0
     var wakeRelMin: Double = 0
@@ -226,6 +236,8 @@ nonisolated struct DayResult: Sendable, Identifiable {
     var batteryLow: Double
     var chargedSleep: Double = 0
     var chargedRest: Double = 0
+    /// Minutes of calm rest that recharged the battery while awake.
+    var restMin: Double = 0
     var drainedStress: Double = 0
     var drainedActivity: Double = 0
     var drainedIdle: Double = 0
@@ -302,6 +314,9 @@ nonisolated struct Baselines: Codable, Sendable {
     /// through the day, so one figure reads mornings as calm and evenings as tense. Nil falls back to `stillHR`.
     var stillMorning: Double?
     var stillEvening: Double?
+    /// Your usual share of the night in deep sleep, and usual overnight HRV, for the restoration part of the sleep score.
+    var deepShare: Double?
+    var nightHRV: Double?
     /// Typical bedtime and wake, minutes from midnight of the wake day.
     var bedRelMin: Double = -25
     var wakeRelMin: Double = 415
@@ -347,4 +362,33 @@ nonisolated extension Array where Element == Double {
 
 nonisolated extension Comparable {
     func clamped(_ lo: Self, _ hi: Self) -> Self { min(max(self, lo), hi) }
+}
+
+/// One unbroken stretch of calm rest that recharged the battery while awake.
+nonisolated struct RestStretch: Sendable, Equatable {
+    var start: Date
+    var minutes: Double
+    /// Points the level rose across it.
+    var gained: Double
+}
+
+nonisolated extension DayResult {
+    /// The day's rests, oldest first: runs of blocks that recharged while awake and still.
+    var restStretches: [RestStretch] {
+        var out: [RestStretch] = []
+        var before = batteryStart
+        var open: (start: Date, from: Double, count: Int)?
+        for b in blocks where b.kind != .future {
+            if b.resting {
+                if open == nil { open = (b.start, before, 0) }
+                open?.count += 1
+            } else if let o = open {
+                out.append(RestStretch(start: o.start, minutes: Double(o.count) * 5, gained: before - o.from))
+                open = nil
+            }
+            before = b.battery
+        }
+        if let o = open { out.append(RestStretch(start: o.start, minutes: Double(o.count) * 5, gained: before - o.from)) }
+        return out
+    }
 }

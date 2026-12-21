@@ -210,6 +210,33 @@ struct Scenario {
         let a = plain.run().days[10], b = rested.run().days[10]
         #expect(b.chargedRest > a.chargedRest)
         #expect(b.batteryNow > a.batteryNow)
+        // Worth noticing: half an hour of real rest charges several points, not a fraction of one. The first 15
+        // minutes make it a rest; from then on each block charges. (By evening some of the gap has gone again,
+        // because a fuller battery drains at the full rate for longer.)
+        #expect(b.chargedRest > 4 && b.restMin == 20)
+        #expect(b.restMin >= 15)
+    }
+
+    /// The rest is found as a stretch and named in the battery reading, so it is noticed.
+    @Test func aRestIsNamedInTheReading() throws {
+        var rested = Scenario()
+        rested.awakeHR = { day, hour in day == 10 && hour >= 15 && hour < 15.5 ? 53 : 66 }
+        let out = rested.run()
+        let day = out.days[10]
+        let rest = try #require(day.restStretches.first)
+        #expect(day.restStretches.count == 1 && rest.minutes == 20 && rest.gained > 4)
+        let words = try #require(Reading.rested(day, calendar: rested.cal))
+        #expect(words == "A 20-minute rest at 3:10\u{202F}PM put \(Reading.whole(rest.gained)) back.", "\(words)")
+        #expect(Reading.battery(day, baselines: out.baselines, tuning: Scenario.tuning).contains(words))
+        #expect(Reading.rested(Scenario().run().days[10], calendar: rested.cal) == nil)
+    }
+
+    /// A calm block or two inside an ordinary day is not a rest: the run has to last `restBlocks` (15 minutes).
+    @Test func aCalmMomentIsNotARest() {
+        var blip = Scenario()
+        blip.awakeHR = { day, hour in day == 10 && hour >= 15 && hour < 15 + 10.0 / 60 ? 53 : 66 }
+        let b = blip.run().days[10]
+        #expect(b.restMin == 0 && b.chargedRest < 0.5)
     }
 
     @Test func aStressfulAfternoonDrainsMore() {
@@ -286,30 +313,49 @@ struct Scenario {
 }
 
 @Suite struct SleepScoreTests {
-    @Test func aFullOnTimeUnbrokenNightScoresOneHundred() throws {
+    @Test func aFullOnTimeUnbrokenNightKeepsEveryTimingPoint() throws {
         let sleep = try #require(Scenario().run().days[10].sleep)
-        #expect(sleep.durationPts == 50)
-        #expect(sleep.bedtimePts == 30)
-        #expect(sleep.interruptionPts == 20)
-        #expect(sleep.score == 100)
+        #expect(sleep.durationPts == 40)
+        #expect(sleep.bedtimePts == 25)
+        #expect(sleep.interruptionPts == 15)
+        #expect(sleep.score == 80 + sleep.restorePts)
+    }
+
+    /// Restoration: ten points for deep sleep, five for overnight HRV, five for sleeping heart rate, each against
+    /// your usual. A night with half the usual share of deep sleep and HRV a little low loses about half.
+    @Test func aLessRestoringNightScoresAndChargesLess() {
+        var base = Baselines()
+        (base.deepShare, base.nightHRV, base.sleepHR) = (0.12, 50, 55)
+        #expect(Engine.restorePoints(deepShare: 0.12, hrv: 50, sleepingHR: 55, base: base) == 20)
+        let poor = Engine.restorePoints(deepShare: 0.06, hrv: 44, sleepingHR: 55, base: base)
+        #expect(poor > 9 && poor < 10)
+        // Nothing to judge by gives half of each part.
+        #expect(Engine.restorePoints(deepShare: nil, hrv: nil, sleepingHR: nil, base: nil) == 10)
+        // A raised sleeping heart rate costs the heart-rate part; eight above usual costs all of it.
+        #expect(Engine.restorePoints(deepShare: 0.12, hrv: 50, sleepingHR: 63, base: base) == 15)
+        let full = SleepResult(bedtime: .now, wake: .now, asleepMin: 480, awakeMin: 0, remMin: 0, coreMin: 0, deepMin: 0,
+                               wakeCount: 0, durationPts: 40, bedtimePts: 25, interruptionPts: 15, restorePts: 20, segments: [])
+        var weak = full
+        weak.restorePts = 0
+        #expect(full.chargeFactor == 1 && weak.chargeFactor == 0.7)
     }
 
     @Test func aShortNightLosesDurationPoints() throws {
         var s = Scenario()
         s.sleepHours = { $0 == 10 ? 5 : 7.5 }
         let sleep = try #require(s.run().days[10].sleep)
-        // Under six hours the points fall away faster than in proportion: 24, where a straight line gave 33.
-        #expect(sleep.durationPts == 24)
-        #expect(sleep.bedtimePts == 30)
+        // Under six hours the points fall away faster than in proportion: 19 of 40, where a straight line gave 27.
+        #expect(sleep.durationPts == 19)
+        #expect(sleep.bedtimePts == 25)
     }
 
     @Test func aVeryShortNightEarnsAlmostNothingForDuration() {
         var t = Tuning()
         t.sleepGoalHours = 8
-        #expect(Engine.durationPoints(asleepMin: 480, t: t) == 50)
-        #expect(Engine.durationPoints(asleepMin: 360, t: t) == 37.5)
-        // Four hours used to earn 25 of 50.
-        #expect(Engine.durationPoints(asleepMin: 240, t: t) == 7.5)
+        #expect(Engine.durationPoints(asleepMin: 480, t: t) == 40)
+        #expect(Engine.durationPoints(asleepMin: 360, t: t) == 30)
+        // Four hours once earned half the duration points.
+        #expect(abs(Engine.durationPoints(asleepMin: 240, t: t) - 6) < 0.001)
         #expect(Engine.durationPoints(asleepMin: 200, t: t) == 0)
     }
 
@@ -324,7 +370,7 @@ struct Scenario {
         let sleep = try #require(Engine.run(raw: raw, tuning: Scenario.tuning, now: s.now, calendar: s.cal).days[10].sleep)
         // One night: both pieces asleep, the two hours between them awake. It used to keep only the longer piece.
         #expect(sleep.asleepMin == 330 && sleep.awakeMin == 120 && sleep.wakeCount == 1)
-        #expect(sleep.interruptionPts == 6)
+        #expect(sleep.interruptionPts == 5)
     }
 
     @Test func aNightBrokenManyTimesLosesPointsForIt() throws {
@@ -339,8 +385,8 @@ struct Scenario {
         }
         let sleep = try #require(Engine.run(raw: raw, tuning: Scenario.tuning, now: s.now, calendar: s.cal).days[10].sleep)
         #expect(sleep.wakeCount == 5)
-        // 14 x (1 - 10/75) for the time awake, and 6 x (1 - 3/4) for three wake-ups beyond the two that are free.
-        #expect(sleep.interruptionPts == 14)
+        // 10.5 x (1 - 10/75) for the time awake, and 4.5 x (1 - 3/4) for three wake-ups beyond the two that are free.
+        #expect(sleep.interruptionPts == 10)
     }
 
     @Test func aNamedStageIsNotOverwrittenByPlainAsleep() {
@@ -557,7 +603,7 @@ struct Scenario {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let back = try decoder.decode(ExportFile.self, from: file.json())
-        #expect(back.tuning.restRate == 0.002)
+        #expect(back.tuning.restRate == 0.025)
         #expect(back.tuning.sleepRate == 0.019)
     }
 
@@ -1189,9 +1235,10 @@ struct Scenario {
         // Their curve is level too, with nothing counted as drained.
         #expect(empty.allSatisfy { day in day.totalDrain == 0 && day.blocks.filter { $0.kind != .future }.allSatisfy { $0.battery == 60 } })
         if let first = week.days.first(where: \.hasReadings) { #expect(first.batteryStart == 60 && first.batteryKnown) }
-        // Four days in, the new watch reads about what the same person's long history reads.
+        // Four days in, the new watch reads about what the same person's long history reads. The drain scale is
+        // learned from only a few days, and with stress weighing more the gap grows late in the day, so 15 points.
         let full = Engine.run(raw: DemoData.make(days: 62, now: now, calendar: cal, persona: .watch), tuning: Tuning(), now: now, calendar: cal)
-        if let new = week.days.last?.batteryNow, let old = full.days.last?.batteryNow { #expect(abs(new - old) <= 12, "\(new) against \(old)") }
+        if let new = week.days.last?.batteryNow, let old = full.days.last?.batteryNow { #expect(abs(new - old) <= 15, "\(new) against \(old)") }
         // No wearable at all: battery is never known, and the words say why.
         let phone = Engine.run(raw: DemoData.make(days: 62, now: now, calendar: cal, persona: .phoneOnly), tuning: Tuning(), now: now, calendar: cal)
         guard let today = phone.days.last else { Issue.record("no days"); return }

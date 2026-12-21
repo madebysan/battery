@@ -15,7 +15,24 @@ nonisolated enum Reading {
         if Summary.waitingForNight(day, baselines: baselines) {
             return "Waiting for last night's sleep. Until it arrives, this is yesterday's level carried forward."
         }
-        return [start(day, baselines: baselines, tuning: tuning), since(day), ahead(day)].compactMap { $0 }.joined(separator: " ")
+        // A rest takes the place of the forecast, which the chart's note under it repeats, so the reading keeps to four lines.
+        let rest = rested(day)
+        return [start(day, baselines: baselines, tuning: tuning), since(day), rest ?? ahead(day)].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// The day's rest, named so it is noticed: one rest by its length and time, several by what they gave together.
+    /// Nothing when rest gave under a point.
+    static func rested(_ day: DayResult, calendar: Calendar = .current) -> String? {
+        let rests = day.restStretches.filter { $0.gained >= 0.5 }
+        let gained = rests.reduce(0) { $0 + $1.gained }
+        guard !rests.isEmpty, gained >= 1 else { return nil }
+        if rests.count == 1, let rest = rests.first {
+            let length = rest.minutes >= 60 ? duration(rest.minutes) : "\(Int(rest.minutes))-minute"
+            var clock = Date.FormatStyle(date: .omitted, time: .shortened)
+            clock.timeZone = calendar.timeZone
+            return "A \(length) rest at \(rest.start.formatted(clock)) put \(whole(gained)) back."
+        }
+        return "Rest put \(whole(gained)) back across \(rests.count) breaks."
     }
 
     /// Third sentence: where today is heading, or how low an earlier day went.
@@ -96,7 +113,8 @@ nonisolated enum Reading {
             first += abs(off) >= 30 ? ", and went to bed \(duration(abs(off))) \(off > 0 ? "later" : "earlier") than usual" : ", and went to bed on time"
         }
         // The part of the score that kept the fewest of its points.
-        let parts = [("duration", Double(sleep.durationPts) / 50), ("bedtime", Double(sleep.bedtimePts) / 30), ("interruptions", Double(sleep.interruptionPts) / 20)]
+        let parts = [("duration", Double(sleep.durationPts) / SleepResult.durationMax), ("bedtime", Double(sleep.bedtimePts) / SleepResult.bedtimeMax),
+                     ("interruptions", Double(sleep.interruptionPts) / SleepResult.interruptionMax), ("restoration", Double(sleep.restorePts) / SleepResult.restoreMax)]
         var second: [String] = []
         if let weakest = parts.min(by: { $0.1 < $1.1 }), weakest.1 < 0.9 {
             second.append("The score lost most to \(weakest.0)")

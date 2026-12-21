@@ -52,7 +52,7 @@ struct BatteryView: View {
         let t = model.tuning, w = Fmt.whole
         return HowCard(title: "How battery is worked out", points: [
             ("A level from 0 to 100", "Battery's own estimate of how much energy you have left. It is recalculated for every 5 minutes of the day from your heart rate, sleep and movement."),
-            ("What charges it", "Sleep, and it fills fastest when the level is low. Deep sleep counts most, then REM, then core sleep. Time awake and still with stress under \(w(t.restBelow)) adds a little too."),
+            ("What charges it", "Sleep, and it fills fastest when the level is low. Deep sleep counts most, then REM, then core sleep. Rest counts too: \(w(t.restBlocks * 5)) minutes or more awake and still, with your heart rate settled near or below its usual resting level, recharges it, about 5 points for 20 minutes. Lying down, meditating or a quiet break all count; the watch does not need to call it a nap."),
             ("What drains it", "Every 5 minutes awake takes a little. Stress takes more the higher it is, and movement takes more the more active energy you burn. The \(w(t.settleBlocks * 5)) minutes after moving, and the \(w(t.cooldownMin)) after a workout, cost only what sitting costs. Draining slows once the level is under \(w(t.slowBelow))."),
             ("Fitted to you", "The drain is scaled so that a typical day of yours takes off about \(w(t.targetDailyDrain)) points. That is learned from the days Battery has loaded."),
             ("When data is missing", "A night with no sleep recorded uses your typical night. Time with no heart rate drains at a steady rate. A day with no readings at all leaves the level where it was."),

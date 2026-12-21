@@ -24,8 +24,8 @@ struct BatteryCards: View {
             Card(title: "What charged it", trailing: "+\(Fmt.whole(day.chargedSleep + day.chargedRest))") {
                 let total = max(1, day.chargedSleep + day.chargedRest)
                 RowLink(route: .batteryHistory) { ZoneRow(name: "Sleep", color: Glow.sleep, share: day.chargedSleep / total, detail: "+\(Fmt.whole(day.chargedSleep))") }
-                RowLink(route: .batteryHistory) { ZoneRow(name: "Calm rest", color: Glow.stressColor(.low), share: day.chargedRest / total, detail: "+\(Fmt.whole(day.chargedRest))") }
-                Note("Calm rest is time awake and still with a heart rate near your sleeping level. It counts without being logged.")
+                RowLink(route: .batteryHistory) { ZoneRow(name: "Rest", color: Glow.stressColor(.low), share: day.chargedRest / total, detail: "+\(Fmt.whole(day.chargedRest))") }
+                Note(restNote(day))
             }
             Card(title: "What drained it", trailing: "−\(Fmt.whole(day.totalDrain))") {
                 let total = max(1, day.totalDrain)
@@ -183,12 +183,14 @@ struct SleepView: View {
                 if span == .day, let sleep = day.sleep {
                     Card(title: "How the score adds up") {
                         RowLink(route: .sleepHistory) {
-                            PointsRow(name: "Duration", points: sleep.durationPts, max: 50,
+                            PointsRow(name: "Duration", points: sleep.durationPts, max: Int(SleepResult.durationMax),
                                       detail: "\(Fmt.duration(sleep.asleepMin)) asleep against a \(Fmt.duration(model.tuning.sleepGoalHours * 60)) goal")
                         }
-                        RowLink(route: .sleepHistory) { PointsRow(name: "Bedtime", points: sleep.bedtimePts, max: 30, detail: bedtimeDetail(sleep)) }
-                        RowLink(route: .sleepHistory) { PointsRow(name: "Interruptions", points: sleep.interruptionPts, max: 20,
+                        RowLink(route: .sleepHistory) { PointsRow(name: "Bedtime", points: sleep.bedtimePts, max: Int(SleepResult.bedtimeMax), detail: bedtimeDetail(sleep)) }
+                        RowLink(route: .sleepHistory) { PointsRow(name: "Interruptions", points: sleep.interruptionPts, max: Int(SleepResult.interruptionMax),
                                   detail: "\(Fmt.duration(sleep.awakeMin)) awake across \(sleep.wakeCount) wake-up\(sleep.wakeCount == 1 ? "" : "s")") }
+                        PointsRow(name: "Restoration", points: sleep.restorePts, max: Int(SleepResult.restoreMax),
+                                  detail: "\(Fmt.duration(sleep.deepMin)) deep sleep, overnight HRV and heart rate against your usual")
                     }
                     Card(title: day.isToday ? "Last night" : "That night", trailing: "While asleep") { NightVitalsRows(day: day, baselines: model.baselines) }
                     Card(title: "Stages", trailing: "\(Fmt.time(sleep.bedtime)) to \(Fmt.time(sleep.wake))") {
@@ -486,4 +488,14 @@ struct NightVitalsRows: View {
             RowLink(route: .wristTemp) { VitalRow(title: "Wrist temperature", value: v.wristTemp, digits: 1, unit: "°F", usual: baselines.usualWristTemp) }
         }
     }
+}
+
+/// Under What charged it: when and how long the day's rests were, and what counts as one.
+private func restNote(_ day: DayResult) -> String {
+    let rests = day.restStretches
+    let how = "Lying down, meditating or a quiet break all count: 15 minutes or more, still, with your heart rate settled near its resting level. It counts without being logged."
+    guard !rests.isEmpty else { return "No rest \(day.isToday ? "yet today" : "that day"). " + how }
+    let minutes = Fmt.duration(rests.reduce(0) { $0 + $1.minutes })
+    let when = rests.count == 1 ? "at \(Fmt.time(rests[0].start))" : "across \(rests.count) breaks"
+    return "\(minutes) \(when). " + how
 }

@@ -37,6 +37,8 @@ nonisolated struct ExportFile: Codable, Sendable {
         var durationPoints: Int
         var bedtimePoints: Int
         var interruptionPoints: Int
+        /// Absent in files made before the restoration part existed.
+        var restorationPoints: Int?
         var bedtime: Date
         var wake: Date
         var minutesAsleep: Double
@@ -136,7 +138,7 @@ nonisolated struct ExportFile: Codable, Sendable {
                 stressAverage: d.stressAvg, stressHighest: d.stressHi, stressLowest: d.stressLo,
                 minutesLowStress: d.lowMin, minutesMediumStress: d.medMin, minutesHighStress: d.highMin, minutesActive: d.activityMin,
                 sleep: d.sleep.map { s in
-                    Sleep(score: s.score, durationPoints: s.durationPts, bedtimePoints: s.bedtimePts, interruptionPoints: s.interruptionPts,
+                    Sleep(score: s.score, durationPoints: s.durationPts, bedtimePoints: s.bedtimePts, interruptionPoints: s.interruptionPts, restorationPoints: s.restorePts,
                           bedtime: s.bedtime, wake: s.wake, minutesAsleep: s.asleepMin, minutesAwake: s.awakeMin, minutesREM: s.remMin,
                           minutesCore: s.coreMin, minutesDeep: s.deepMin, wakeUps: s.wakeCount,
                           sleepingHeartRate: s.sleepingHR, lowestHeartRate: s.lowestHR)
@@ -177,5 +179,28 @@ nonisolated struct ExportFile: Codable, Sendable {
         calendar.timeZone = TimeZone(identifier: timeZone) ?? .current
         let c = calendar.dateComponents([.year, .month, .day], from: exportedAt)
         return String(format: "battery-export-%04d-%02d-%02d.json", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+}
+
+nonisolated extension RawData {
+    /// The readings an export file holds, back as what Apple Health handed over. For replaying a real day
+    /// through changed formulas on the Mac; the app itself always reads Apple Health live.
+    init(_ r: ExportFile.Readings) {
+        func date(_ v: Double) -> Date { Date(timeIntervalSince1970: v) }
+        func points(_ t: ExportFile.Table) -> [PointSample] { t.rows.compactMap { $0.count >= 2 ? PointSample(date: date($0[0]), value: $0[1]) : nil } }
+        func sums(_ t: ExportFile.Table) -> [QtyBucket] { t.rows.compactMap { $0.count >= 2 ? QtyBucket(start: date($0[0]), value: $0[1]) : nil } }
+        self.init(from: r.from, to: r.to)
+        hr = r.heartRate.rows.compactMap { $0.count >= 4 ? HRBucket(start: date($0[0]), avg: $0[1], min: $0[2], max: $0[3]) : nil }
+        steps = sums(r.steps)
+        energy = sums(r.activeEnergy)
+        hrv = points(r.hrv)
+        rhr = points(r.restingHeartRate)
+        resp = points(r.breathing)
+        spo2 = points(r.bloodOxygen)
+        wristTemp = points(r.wristTemperature)
+        weight = points(r.weight)
+        pressure = r.bloodPressure.rows.compactMap { $0.count >= 3 ? PressureReading(date: date($0[0]), systolic: $0[1], diastolic: $0[2]) : nil }
+        workouts = r.workouts.rows.compactMap { $0.count >= 2 ? WorkoutSpan(start: date($0[0]), end: date($0[1])) : nil }
+        sleep = r.sleep
     }
 }

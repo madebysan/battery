@@ -529,8 +529,9 @@ struct TuningView: View {
                 row("Deep sleep weight", $draft.deepWeight, 0.5...2, 0.05, digits: 2)
                 row("REM weight", $draft.remWeight, 0.5...2, 0.05, digits: 2)
                 row("Core weight", $draft.coreWeight, 0.5...2, 0.05, digits: 2)
-                row("Calm rest charge rate", $draft.restRate, 0...0.01, 0.0005, digits: 4)
+                row("Calm rest charge rate", $draft.restRate, 0...0.05, 0.0025, digits: 4)
                 row("Stress under this recharges", $draft.restBelow, 0...40, 1)
+                row("Calm blocks before rest counts", $draft.restBlocks, 1...12, 1)
                 }
             }
             Card(title: "Battery draining") {

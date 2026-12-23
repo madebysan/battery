@@ -46,14 +46,14 @@ Text over the glow is always ink, never white, so it stays readable at every hue
 
 ## Pages and navigation
 
-Seven pages sit side by side (`PagerView`): summary, battery, stress, sleep, steps, heart, weight. Blood pressure is a pushed page that opens from the last row of the heart page's numbers. The app opens on the summary. Swiping carries the page across, and pulling past either end loops round to the other.
+Seven pages sit side by side (`PagerView`): summary, battery, stress, sleep, steps, heart, weight. Blood pressure is a pushed page that opens from its own card under the heart page's hero and from the speed dial. The app opens on the summary. Swiping carries the page across, and pulling past either end loops round to the other.
 
 - **Navigation is one button.** A round glass button at the bottom right shows the page in view, filled, in that page's colour. Tapping it opens a speed dial: the page behind blurs, and the other pages rise above the button, each a white round button with its icon in the page's colour and its name beside it, with Settings at the top. The button becomes a close mark. Choosing a page, tapping the blurred page, or swiping to another page closes it.
 - **The top bar holds one thing, the date.** It is plain text between two small arrows, in soft ink, in the middle ("Today · Dec 19", "Yesterday · Dec 18", then "Wed, Dec 16"). Swiping across it or tapping an arrow moves a day; tapping it opens the day sheet. It sits above the row of pages, so its swipe never reaches them. It fades out while the dial is open and once the page has scrolled, since plain text has nothing behind it. Weight shows its range (30 days, 90 days, a year) in the same place.
 - **The day sheet** is a ruler in the style of the weight entry (`DayPickerSheet`, `DayRuler`): the date in one small line, one tick a day with today at the right end and each week's first day dated, and the page behind following as the ruler moves. It also holds One day, Last 7 days and Last 30 days where the page has periods, a Today button once you have moved back, and Done. The period is shared by every page.
 - **Between pages** the content pushes sideways while each page's glow and art are held still on screen and fade by how far the page has gone (`HeldGlow`). The backgrounds blend in place, so two colours never meet in a line.
 - **Rows are the way in.** Where a row on a page has a secondary page behind it, the row itself opens it (`RowLink`); there are no separate link cards. A row that names one of the main pages slides the pager to it. Rows carry no chevron, because nearly every row opens something.
-- **Adding a reading** is a quiet full-width capsule under the hero (`AddButton`: "Log weight", "Log a reading"), not a + in the top bar.
+- **Adding a reading** is a quiet full-width capsule under the hero, or under the first chart on blood pressure (`AddButton`: "Log weight", "Log a reading"), not a + in the top bar.
 
 ## The summary page
 
@@ -97,7 +97,7 @@ Each main page also has its own picture behind the number, built from the measur
 - Every secondary page says what it is: one short paragraph under the first chart, in the note style.
 - A history page does not list its recent nights or days under a chart that already shows them.
 - **Sleep page order:** how the score adds up, last night, stages, bedtime, through the night. Through the night shows its four readings as four charts one under another; nothing sits behind a tab control.
-- **Blood pressure** is always one day: the hero, the day's cards when there are readings, the last 30 days, By week and Higher days. Higher days uses 130/80 as a line to point at days, and says it is not a diagnosis.
+- **Blood pressure** shows a day, a week, a month or a year, and opens on the last 7 days. The period is chosen from an ink capsule under the hero (`PressureSpanPicker`); the arrows in the top bar step back by one period. The number, the chart and every card follow it. Day is a line, Week draws every reading, Month and Year draw a bar from lowest to highest with a mark at the average; tapping one opens that day or week, and holding reads it. Week also has a grid, Hour by hour: a row a day, newest first, a square for every two hours, darker where the top number was higher, on a fixed scale so weeks compare. Tap a square to read it, a day to open it. Higher readings uses 130/80 as a line to point at readings, and says it is not a diagnosis. Log a reading sits under the chart.
 - **Weight** keeps its Entries list and shows every entry in the period.
 
 ## Settings and its pages
@@ -122,7 +122,7 @@ Controls that float over the page use iOS 26 system glass (`glassEffect`): the n
 - **Day charts are capsules.** Battery and stress through the day are drawn as one rounded bar per half hour (`HalfHour`, `capsule`), the same shape as the hero strips and the heart page's range by hour. Stress capsules take their zone's colour; time that was not scored (asleep, moving, no reading) is a short pale capsule, with no coloured wash behind. The peak half hour carries its number in serif. Every other bar in the app has capsule ends too (steps by hour, history bars, hours asleep); only stacked bars and sleep stage blocks are square. Sleep is never a wash behind a chart: sleeping hours are capsules in the sleep colour, and a blood pressure reading taken asleep takes that colour. Holding any chart does the same four things: the key row becomes the reading for the bar or point under the finger, the rest dim, a thin line passes through it, and there is one tick per bar.
 - The battery chart's capsules are as tall as the level: indigo while sleep charged it, the level's own colour while it drained, paler where there was no reading, and pale and empty for the forecast. The waking level and the level now are written over their capsules. It no longer carries a strip for charging and draining or a second stress chart: the cards under it and the stress page say those. Press and hold still reads the 5-minute block under the finger.
 - Sleep stages are rounded blocks in the stage colours joined by thin risers. Overnight readings are dots with an ink trend line.
-- Blood pressure uses ink circles for systolic and plum diamonds for diastolic, with dashed reference lines at 120 and 80.
+- Blood pressure uses ink circles for systolic and plum diamonds for diastolic, with dashed reference lines at 120 and 80 on the day chart. Its charts are in `PressureCharts.swift`.
 - History is one bar per day. The selected day is solid and the others are half strength; the usual range is a band behind them.
 
 ## Motion

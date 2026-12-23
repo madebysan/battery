@@ -27,7 +27,7 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>Battery asks to read all of your Apple Health data so it can work out your energy, stress and sleep score now and add new measures later without asking again. Nothing leaves your iPhone unless you export it.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Battery saves the weight and blood pressure readings you enter to Apple Health.</string>
+	<string>Battery saves the weight and blood pressure readings you enter or import to Apple Health.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

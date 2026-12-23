@@ -5,7 +5,7 @@
 <p>An iPhone app that turns Apple Watch data into an energy level, a stress score and a sleep score.<br>
 Everything is worked out on the phone from Apple Health.</p>
 
-<p><strong>Version 0.2.0</strong> · iOS 26 · iPhone</p>
+<p><strong>Version 0.3.0</strong> · iOS 26 · iPhone</p>
 
 <p>
   <img src="https://img.shields.io/badge/Swift-f05138" alt="Swift">
@@ -20,6 +20,7 @@ Battery reads what an Apple Watch writes to Apple Health and shows how much ener
 
 - A 0 to 100 battery that sleep charges and stress and activity drain, with a forecast for bedtime.
 - Every page says what its number means today in two or three plain sentences.
+- Blood pressure by day, week, month or year, from Apple Health or a CSV file you import.
 - Your iPhone calculates the scores. You choose what to share.
 
 ## How it works
@@ -32,7 +33,7 @@ Those three are the app's own formulas, and a Tuning screen in Settings changes 
 
 ## Privacy
 
-Battery has no account, server or analytics. It asks to read a broad range of Apple Health data up front, including measures the screens don't use. You choose which types to allow. Battery writes back only the weight and blood pressure readings you enter.
+Battery has no account, server or analytics. It asks to read a broad range of Apple Health data up front, including measures the screens don't use. You choose which types to allow. Battery writes back only the weight and blood pressure readings you enter or import.
 
 Battery saves daily results and widget data in two files on your iPhone. It asks iOS to exclude both from backups.
 

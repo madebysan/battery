@@ -89,7 +89,8 @@ nonisolated struct ExportFile: Codable, Sendable {
             bloodOxygen = points(raw.spo2)
             wristTemperature = points(raw.wristTemp)
             weight = points(raw.weight)
-            bloodPressure = Table(columns: ["time", "systolic", "diastolic"], rows: raw.pressure.map { [t($0.date), $0.systolic, $0.diastolic] })
+            // The app holds a year of blood pressure; the file keeps to the days it covers.
+            bloodPressure = Table(columns: ["time", "systolic", "diastolic"], rows: raw.pressure.filter { $0.date >= raw.from }.map { [t($0.date), $0.systolic, $0.diastolic] })
             workouts = Table(columns: ["start", "end"], rows: raw.workouts.map { [t($0.start), t($0.end)] })
             sleep = raw.sleep
         }

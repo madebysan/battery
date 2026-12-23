@@ -56,6 +56,13 @@ struct SettingsView: View {
                 .disabled(model.days.isEmpty)
             }
 
+            Card(title: "Import") {
+                NavigationLink { PressureImportView() } label: {
+                    SettingRow(title: "Import blood pressure", detail: "Averages from a CSV file, into Apple Health", value: "", opens: true)
+                }
+                .buttonStyle(RowPressStyle())
+            }
+
             Card(title: "Tools") {
                 Rows {
                     NavigationLink { WidgetPreviewView() } label: {

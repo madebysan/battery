@@ -2,7 +2,7 @@ import Foundation
 import HealthKit
 
 /// The only code that talks to Apple Health. It reads readings into plain `RawData`
-/// and writes one thing back: a weight entry.
+/// and writes back weight and blood pressure: what the user typed in, or a file they chose to import.
 final class HealthStore {
     private let store = HKHealthStore()
     private var observers: [HKObserverQuery] = []
@@ -42,7 +42,7 @@ final class HealthStore {
         return types
     }()
 
-    /// The only things the app writes: a weight or a blood pressure reading the user typed in.
+    /// The only things the app writes: a weight or a blood pressure reading the user typed in or imported.
     private var writeTypes: Set<HKSampleType> {
         [HKQuantityType(.bodyMass), HKQuantityType(.bloodPressureSystolic), HKQuantityType(.bloodPressureDiastolic)]
     }
@@ -60,8 +60,8 @@ final class HealthStore {
 
     // MARK: - Reading
 
-    /// `weightYear` reaches back a year for weight, which is sparse. The frequent today-only read passes false.
-    func load(from: Date, to: Date, calendar: Calendar, weightYear: Bool = true) async throws -> RawData {
+    /// `pastYear` reaches back a year for weight and blood pressure. The frequent today-only read passes false.
+    func load(from: Date, to: Date, calendar: Calendar, pastYear: Bool = true) async throws -> RawData {
         var raw = RawData(from: from, to: to)
         let anchor = calendar.startOfDay(for: from)
         let range = HKQuery.predicateForSamples(withStart: from, end: to)
@@ -103,9 +103,10 @@ final class HealthStore {
             PointSample(date: $0.endDate, value: $0.quantity.doubleValue(for: .degreeFahrenheit()))
         }
 
-        // Weight is sparse, so look back a full year.
-        let weightFrom = weightYear ? calendar.date(byAdding: .year, value: -1, to: to) ?? from : from
-        raw.weight = try await samples(.bodyMass, HKQuery.predicateForSamples(withStart: weightFrom, end: to)).map {
+        // Weight and blood pressure are few enough to look back a full year.
+        let yearFrom = pastYear ? calendar.date(byAdding: .year, value: -1, to: to) ?? from : from
+        let year = HKQuery.predicateForSamples(withStart: yearFrom, end: to)
+        raw.weight = try await samples(.bodyMass, year).map {
             PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: .pound()))
         }
 
@@ -113,13 +114,16 @@ final class HealthStore {
 
         // Blood pressure is stored as two readings taken at the same moment; pair them by time.
         let mmHg = HKUnit.millimeterOfMercury()
-        let diastolic = try await samples(.bloodPressureDiastolic, range)
+        let diastolic = try await samples(.bloodPressureDiastolic, year)
         let diastolicByTime = Dictionary(diastolic.map { ($0.startDate, $0.quantity.doubleValue(for: mmHg)) }, uniquingKeysWith: { a, _ in a })
-        raw.pressure = try await samples(.bloodPressureSystolic, range).compactMap { s in
+        let pressure = try await samples(.bloodPressureSystolic, year).compactMap { s in
             diastolicByTime[s.startDate].map {
-                PressureReading(date: s.startDate, systolic: s.quantity.doubleValue(for: mmHg), diastolic: $0)
+                PressureImport.Stored(reading: PressureReading(date: s.startDate, systolic: s.quantity.doubleValue(for: mmHg), diastolic: $0,
+                                                               averageOf: s.metadata?[ImportKey.count] as? Int),
+                                      imported: s.metadata?[ImportKey.id] != nil, source: s.sourceRevision.source.name)
             }
         }
+        raw.pressure = PressureImport.withoutDoubles(pressure, calendar: calendar)
 
         let workouts = try await HKSampleQueryDescriptor(
             predicates: [.workout(range)], sortDescriptors: [SortDescriptor(\.startDate)]
@@ -274,6 +278,73 @@ final class HealthStore {
                                    quantity: HKQuantity(unit: mmHg, doubleValue: diastolic), start: date, end: date)
         let reading = HKCorrelation(type: HKCorrelationType(.bloodPressure), start: date, end: date, objects: [sys, dia])
         try await store.save(reading)
+    }
+
+    // MARK: - Imported blood pressure
+
+    /// Notes kept on each imported entry. They show in the Health app under the entry's details, and are how
+    /// Battery finds its own imports again.
+    private enum ImportKey {
+        static let id = "BatteryImportID"
+        static let count = "BatteryImportMeasurements"
+        static let note = "Average, not a single reading"
+        static let start = "BatteryImportStart"
+        static let end = "BatteryImportEnd"
+    }
+
+    private var importedPredicate: NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [HKQuery.predicateForObjects(withMetadataKey: ImportKey.id),
+                                                            HKQuery.predicateForObjects(from: .default())])
+    }
+
+    /// Every average an earlier import saved, read back from its notes.
+    func importedPressure() async throws -> [PressureBlock] {
+        let mmHg = HKUnit.millimeterOfMercury()
+        let diastolic = Dictionary(try await samples(.bloodPressureDiastolic, importedPredicate).compactMap { s in
+            (s.metadata?[ImportKey.id] as? String).map { ($0, s.quantity.doubleValue(for: mmHg)) }
+        }, uniquingKeysWith: { a, _ in a })
+        return try await samples(.bloodPressureSystolic, importedPredicate).compactMap { s in
+            guard let m = s.metadata, let id = m[ImportKey.id] as? String, let dia = diastolic[id],
+                  let start = m[ImportKey.start] as? Date, let end = m[ImportKey.end] as? Date else { return nil }
+            return PressureBlock(start: start, end: end, systolic: s.quantity.doubleValue(for: mmHg), diastolic: dia,
+                                 measurements: m[ImportKey.count] as? Int)
+        }
+    }
+
+    /// Saves averages, all or none. `replacing` names ones already there with other numbers; the old entries go
+    /// only after the new ones are in.
+    func saveImported(_ blocks: [PressureBlock], replacing: Set<String>) async throws {
+        guard store.authorizationStatus(for: HKQuantityType(.bloodPressureSystolic)) == .sharingAuthorized,
+              store.authorizationStatus(for: HKQuantityType(.bloodPressureDiastolic)) == .sharingAuthorized else {
+            throw PressureImport.Problem.notAllowed
+        }
+        let old = replacing.isEmpty ? [] : try await importedObjects().filter { replacing.contains($0.metadata?[ImportKey.id] as? String ?? "") }
+        let mmHg = HKUnit.millimeterOfMercury()
+        try await store.save(blocks.map { block in
+            let when = block.middle
+            var notes: [String: Any] = [ImportKey.id: block.id, ImportKey.start: block.start, ImportKey.end: block.end,
+                                        ImportKey.note: "Yes", HKMetadataKeyWasUserEntered: false]
+            if let n = block.measurements { notes[ImportKey.count] = n }
+            let sys = HKQuantitySample(type: HKQuantityType(.bloodPressureSystolic),
+                                       quantity: HKQuantity(unit: mmHg, doubleValue: block.systolic), start: when, end: when, metadata: notes)
+            let dia = HKQuantitySample(type: HKQuantityType(.bloodPressureDiastolic),
+                                       quantity: HKQuantity(unit: mmHg, doubleValue: block.diastolic), start: when, end: when, metadata: notes)
+            return HKCorrelation(type: HKCorrelationType(.bloodPressure), start: when, end: when, objects: [sys, dia], metadata: notes)
+        })
+        if !old.isEmpty { try await store.delete(old) }
+    }
+
+    func removeImported() async throws {
+        let all = try await importedObjects()
+        if !all.isEmpty { try await store.delete(all) }
+    }
+
+    /// The entries themselves and the two numbers inside each, which Apple Health stores as objects of their own.
+    private func importedObjects() async throws -> [HKObject] {
+        let entries = try await HKSampleQueryDescriptor(predicates: [.correlation(type: HKCorrelationType(.bloodPressure), predicate: importedPredicate)],
+                                                        sortDescriptors: []).result(for: store)
+        let numbers = try await samples(.bloodPressureSystolic, importedPredicate) + samples(.bloodPressureDiastolic, importedPredicate)
+        return entries + numbers
     }
 
     // MARK: - Change notice

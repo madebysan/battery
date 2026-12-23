@@ -24,10 +24,17 @@ struct BatteryApp: App {
                     await model.start()
                     #if DEBUG
                     WidgetExport.run()
+                    await model.importHandedFile()
                     #endif
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { Task { await model.cameOnScreen() } } else { model.leftScreen() }
+                    guard phase == .active else { return model.leftScreen() }
+                    Task {
+                        await model.cameOnScreen()
+                        #if DEBUG
+                        await model.importHandedFile()
+                        #endif
+                    }
                 }
                 // While the app is on screen, today is read again every minute (every 20 seconds on the heart rate page), so a page left open
                 // does not go stale. The loop ends when the app leaves the screen.
@@ -47,12 +54,12 @@ struct BatteryApp: App {
 enum Route: String, Hashable {
     case today, battery, stress, sleep, steps, heart, pressure, weight, settings
     case vitals, sleepingHR, restingHR, hrv, breathing, oxygen, wristTemp
-    case sleepHistory, batteryHistory, stressHistory
+    case sleepHistory, batteryHistory, stressHistory, pressureImport
 
     /// Pages that open over the pager.
     static let pushed: Set<Route> = Set(allPushed)
     private static let allPushed: [Route] = [.pressure, .settings, .vitals, .sleepingHR, .restingHR, .hrv, .breathing, .oxygen,
-                                             .wristTemp, .sleepHistory, .batteryHistory, .stressHistory]
+                                             .wristTemp, .sleepHistory, .batteryHistory, .stressHistory, .pressureImport]
 }
 
 struct RootView: View {
@@ -89,6 +96,7 @@ struct RootView: View {
                         case .sleepHistory: SleepHistoryView()
                         case .batteryHistory: BatteryHistoryView()
                         case .stressHistory: StressHistoryView()
+                        case .pressureImport: PressureImportView()
                         case .today, .battery, .stress, .sleep, .steps, .heart, .weight: EmptyView()
                         }
                     }

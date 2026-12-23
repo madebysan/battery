@@ -78,6 +78,8 @@ final class AppModel {
     var period: Period = .day
     /// The weight page's own range: `.day` is 30 days, `.week` 90 days, `.month` a year.
     var weightPeriod: Period = .day
+    /// What the blood pressure page shows at once. `-PressureSpan year` opens on another one, for screenshots.
+    var pressureSpan = UserDefaults.standard.string(forKey: "PressureSpan").flatMap(PressureSpan.init) ?? .week
     /// How many days the history pages show: 30 or 60. Everything they draw is already in `days`.
     var historySpan = 30
 
@@ -191,7 +193,7 @@ final class AppModel {
             if wanted == .today, !nightDue, var data = raw, days.last?.day == today,
                let full = lastFullLoad, now.timeIntervalSince(full) < Self.fullLoadEvery {
                 // The frequent path: today's readings only, and today's numbers only.
-                data.replace(from: today, with: try await health.load(from: today, to: now, calendar: calendar, weightYear: false))
+                data.replace(from: today, with: try await health.load(from: today, to: now, calendar: calendar, pastYear: false))
                 let previous = EngineOutput(baselines: baselines, days: days)
                 if !isDemo, let out = Engine.updateToday(raw: data, tuning: tuning, now: now, calendar: calendar, previous: previous) {
                     raw = data
@@ -389,6 +391,72 @@ final class AppModel {
         recompute()
         return true
     }
+
+    /// Reads an import file and compares it with what earlier imports saved. Nothing is written.
+    func planPressureImport(_ data: Data) async throws -> PressureImport.Plan {
+        try await PressureImport.plan(PressureImport.read(data, now: .now), existing: health.importedPressure())
+    }
+
+    func importPressure(_ plan: PressureImport.Plan) async throws {
+        guard !isDemo else { return }
+        try await health.saveImported(plan.toSave, replacing: Set(plan.changed.map(\.id)))
+        await refreshAfterImport()
+    }
+
+    func removeImportedPressure() async throws {
+        guard !isDemo else { return }
+        try await health.removeImported()
+        await refreshAfterImport()
+    }
+
+    /// A refresh already running may have read Apple Health before the change, so wait for it and read again.
+    private func refreshAfterImport() async {
+        while isRefreshing, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+        await refresh()
+    }
+
+    func importedPressureCount() async throws -> Int { try await health.importedPressure().count }
+
+    #if DEBUG
+    /// What `scripts/send-pressure.sh` reads back. Counts only, never a reading.
+    private struct HandedResult: Encodable {
+        var run: String
+        var error: String?
+        var new = 0, changed = 0, same = 0, withoutZone = 0, unusable = 0, stored = 0
+    }
+
+    private var isImportingHandedFile = false
+
+    /// Imports a file `scripts/send-pressure.sh` left in the app's cache folder, the next time Battery is opened.
+    /// Developer builds only. The file is removed once read; the counts are left for the Mac to collect.
+    func importHandedFile() async {
+        guard !isDemo, phase == .ready, !isImportingHandedFile else { return }
+        isImportingHandedFile = true
+        defer { isImportingHandedFile = false }
+        let folder = URL.cachesDirectory
+        let waiting = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "csv" && $0.lastPathComponent.hasPrefix(Self.handedPrefix) }
+        for file in waiting {
+            var result = HandedResult(run: String(file.deletingPathExtension().lastPathComponent.dropFirst(Self.handedPrefix.count)))
+            do {
+                let plan = try await planPressureImport(Data(contentsOf: file))
+                if !plan.toSave.isEmpty { try await importPressure(plan) }
+                result.new = plan.new.count
+                result.changed = plan.changed.count
+                result.same = plan.same
+                result.withoutZone = plan.withoutZone
+                result.unusable = plan.unusable
+                result.stored = try await importedPressureCount()
+            } catch {
+                result.error = "\(error)"
+            }
+            try? FileManager.default.removeItem(at: file)
+            try? JSONEncoder().encode(result).write(to: folder.appending(path: "pressure-import-result.json"))
+        }
+    }
+
+    private static let handedPrefix = "pressure-import-"
+    #endif
 
     // MARK: - Notifications
 

@@ -352,8 +352,8 @@ struct HeartView: View {
     /// Today, 7 days or 30 days, chosen from the menu on the day title and shared by every page.
     private var span: Period { model.period }
 
-/// Blood pressure lives under heart: the last row of the day's numbers, with the day's figure or the latest one before it, opening its page.
-    private func pressureRow(_ day: DayResult) -> some View {
+    /// Blood pressure lives under heart: a card of its own right below the hero, with the day's figure or the latest one before it, opening its page.
+    private func pressureCard(_ day: DayResult) -> some View {
         let average = day.pressure.average
         let earlier = average == nil ? model.latestPressureDay(before: day) : nil
         let detail: String = if average != nil {
@@ -363,9 +363,16 @@ struct HeartView: View {
         } else {
             "No readings yet"
         }
-        return RowLink(route: .pressure) {
-            StatRow(title: "Blood pressure", detail: detail, value: (average ?? earlier?.pressure.last)?.text ?? "–",
-                    unit: average == nil && earlier == nil ? nil : "mmHg")
+        return Card {
+            RowLink(route: .pressure) {
+                HStack(spacing: 10) {
+                    StatRow(title: "Blood pressure", detail: detail, value: (average ?? earlier?.pressure.last)?.text ?? "–",
+                            unit: average == nil && earlier == nil ? nil : "mmHg")
+                    // A card on its own gives no other sign that it opens something.
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Glow.ink.opacity(0.28))
+                        .accessibilityHidden(true)
+                }
+            }
         }
     }
 
@@ -382,6 +389,7 @@ struct HeartView: View {
                                                   low: day.hrMin.map { "\(day.isToday ? "Today's low" : "Low") \(Fmt.whole($0))" } ?? "Low",
                                                   high: day.hrMax.map { "\(day.isToday ? "Today's high" : "High") \(Fmt.whole($0))" } ?? "High")))
 
+                pressureCard(day)
                 if span == .day {
                     Card(title: "Range by hour", trailing: day.rhr.map { "Resting \(Fmt.whole($0))" }) {
                         HeartRangeChart(day: day, resting: day.rhr)
@@ -396,7 +404,6 @@ struct HeartView: View {
                             }
                             StatRow(title: "Lowest", detail: nil, value: day.hrMin.map(Fmt.whole) ?? "–", unit: "bpm")
                             StatRow(title: "Highest", detail: nil, value: day.hrMax.map(Fmt.whole) ?? "–", unit: "bpm")
-                            pressureRow(day)
                         }
                     }
                     restingCards

@@ -69,7 +69,7 @@ nonisolated struct RawData: Sendable, Codable {
     var wristTemp: [PointSample] = []
     /// Pounds, oldest first.
     var weight: [PointSample] = []
-    /// Oldest first.
+    /// Oldest first. Up to a year, like weight.
     var pressure: [PressureReading] = []
     var latestHR: PointSample?
 }
@@ -101,6 +101,8 @@ nonisolated struct PressureReading: Sendable, Identifiable, Codable {
     var date: Date
     var systolic: Double
     var diastolic: Double
+    /// Set when this is an imported average, not a single reading: how many measurements it covers.
+    var averageOf: Int?
     var id: Date { date }
 
     var isBelowReference: Bool { systolic < 120 && diastolic < 80 }

@@ -183,6 +183,27 @@ nonisolated enum Reading {
         return first + " " + second + third
     }
 
+    /// The blood pressure page over a week, a month or a year, and on days too far back for the day's own reading.
+    static func pressure(_ period: PressurePeriod) -> String {
+        guard !period.readings.isEmpty else {
+            return "Nothing reached Apple Health \(period.span == .day ? "on this day" : "in this period")."
+        }
+        var parts: [String] = []
+        if let change = period.change {
+            parts.append(abs(change) < 2 ? "About level with \(period.span.before)."
+                : "The top number is \(abs(change)) \(change > 0 ? "higher" : "lower") than \(period.span.before).")
+        }
+        let high = period.high.count, all = period.readings.count
+        parts.append(high == 0 ? "No reading reached 130/80." : all == 1 ? "It reached 130/80." : "\(high.formatted()) of \(all.formatted()) readings reached 130/80.")
+        // Which part of the day ran highest, when at least three parts can be compared and one stands out.
+        let ranked = PressurePeriod.Part.allCases.compactMap { part in period.average(in: part).map { (part, $0) } }
+            .sorted { $0.1.systolic > $1.1.systolic }
+        if period.hasHours, ranked.count >= 3, ranked[0].1.systolic - ranked[1].1.systolic >= 1 {
+            parts.append("Highest in the \(ranked[0].0.rawValue.lowercased()), at \(ranked[0].1.text).")
+        }
+        return parts.joined(separator: " ")
+    }
+
     // MARK: - Sleep, battery and stress over a period
 
     static func sleepHistory(hours: [Double], goal: Double) -> String {

@@ -23,6 +23,7 @@ done
 # Blood pressure opens from the heart page, so it is reached as a pushed page.
 for d in 0 3 13; do shot pressure-day$(printf %02d $d) -Route pressure -DaysBack $d; done
 for p in ringOnly phoneOnly firstWeek; do shot pressure-$p -Route pressure -Persona $p; done
+for s in day month year; do shot pressure-$s -Route pressure -PressureSpan $s; done
 python3 - $O <<'PY'
 import sys, glob, os
 from PIL import Image

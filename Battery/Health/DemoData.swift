@@ -271,6 +271,22 @@ enum DemoData {
             }
         }
 
+        // Blood pressure goes back further than everything else, for the page's Month and Year. Its own random
+        // stream, so the rest of the invented history is unchanged. A few days have nothing, as with a band left off.
+        var older: [PressureReading] = []
+        for back in stride(from: 110, through: 1, by: -1) where back % 13 > 1 {
+            guard let day = cal.date(byAdding: .day, value: -back, to: first) else { continue }
+            var rng = Random(seed: UInt64(90_000 + back))
+            let drift = 4 * sin(Double(back) / 17)
+            for slot in 0..<12 where rng.chance(slot < 4 ? 0.9 : 0.6) {
+                let asleep = slot < 4
+                older.append(PressureReading(date: day.addingTimeInterval((Double(slot) * 2 + 1) * 3600),
+                                             systolic: ((asleep ? rng.range(105, 116) : rng.range(114, 129)) + drift).rounded(),
+                                             diastolic: ((asleep ? rng.range(62, 70) : rng.range(69, 79)) + drift / 2).rounded()))
+            }
+        }
+        raw.pressure = older + raw.pressure
+
         if let last = raw.hr.last { raw.latestHR = PointSample(date: min(now, last.start.addingTimeInterval(180)), value: last.avg.rounded()) }
         return raw
     }

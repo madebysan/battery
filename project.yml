@@ -12,8 +12,8 @@ settings:
     CODE_SIGN_STYLE: Automatic
     BATTERY_BUNDLE_ID: com.santiagoalonso.battery
     BATTERY_APP_GROUP: group.$(BATTERY_BUNDLE_ID)
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "6"
 targets:
   Battery:
     type: application
@@ -35,7 +35,7 @@ targets:
           - UIInterfaceOrientationPortrait
         ITSAppUsesNonExemptEncryption: false
         NSHealthShareUsageDescription: Battery asks to read all of your Apple Health data so it can work out your energy, stress and sleep score now and add new measures later without asking again. Nothing leaves your iPhone unless you export it.
-        NSHealthUpdateUsageDescription: Battery saves the weight and blood pressure readings you enter to Apple Health.
+        NSHealthUpdateUsageDescription: Battery saves the weight and blood pressure readings you enter or import to Apple Health.
     entitlements:
       path: Battery/Battery.entitlements
       properties:

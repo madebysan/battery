@@ -23,9 +23,11 @@ struct PagerView: View {
     }()
 
     /// Seven pages, each with a place in the speed dial. Today comes first and gives the day in one look; battery
-    /// is the battery page and nothing else. Blood pressure is not one of them: it opens from a row on the heart
-    /// page, where it lived before a day as a page of its own.
+    /// is the battery page and nothing else. Blood pressure is not one of them: it opens over them, from its card
+    /// on the heart page or from the dial.
     static let sections: [Route] = [.today, .battery, .stress, .sleep, .steps, .heart, .weight]
+    /// What the speed dial lists: those pages, and blood pressure beside heart.
+    static let dial: [Route] = [.today, .battery, .stress, .sleep, .steps, .heart, .pressure, .weight]
 
     /// True while the list of pages is open above the navigation button.
     @State private var menuOpen = false
@@ -183,7 +185,7 @@ struct PagerView: View {
             }
             VStack(alignment: .trailing, spacing: 12) {
                 if menuOpen {
-                    let pages = Self.sections.filter { $0 != current }
+                    let pages = Self.dial.filter { $0 != current }
                     VStack(alignment: .trailing, spacing: 12) {
                         NavigationLink(value: Route.settings) {
                             DialRow(name: "Settings", symbol: "gearshape", color: Glow.ink.opacity(0.6), order: pages.count)
@@ -191,14 +193,19 @@ struct PagerView: View {
                         .buttonStyle(RowPressStyle())
                         .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
                         ForEach(Array(pages.enumerated()), id: \.element) { index, item in
-                            Button {
-                                setMenu(false)
-                                open(item)
-                            } label: {
-                                DialRow(name: Self.title(item),
-                                        symbol: Self.icon(item), color: tint(item), order: pages.count - 1 - index)
+                            let row = DialRow(name: Self.title(item), symbol: Self.icon(item), color: tint(item), order: pages.count - 1 - index)
+                            if Self.sections.contains(item) {
+                                Button {
+                                    setMenu(false)
+                                    open(item)
+                                } label: { row }
+                                .buttonStyle(RowPressStyle())
+                            } else {
+                                // Not one of the pager's pages, so it opens over them, as Settings does.
+                                NavigationLink(value: item) { row }
+                                    .buttonStyle(RowPressStyle())
+                                    .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
                             }
-                            .buttonStyle(RowPressStyle())
                         }
                     }
                     .transition(.opacity)
@@ -245,6 +252,7 @@ struct PagerView: View {
         case .heart: "heart"
         case .steps: "figure.walk"
         case .weight: "scalemass"
+        case .pressure: "heart.text.square"
         // A battery, since the page is led by it. It has no filled form, so colour alone marks it as the page in view.
         default: "battery.75percent"
         }
@@ -264,6 +272,7 @@ struct PagerView: View {
             return Glow.hsl(zone == .low ? 182 : Glow.stressHue(zone), 0.78, zone == .low ? 0.36 : 0.42)
         case .sleep: return Glow.sleep
         case .heart: return Glow.heart
+        case .pressure: return Glow.pressure
         case .steps: return Glow.hsl(128, 0.52, 0.38)
         case .weight: return Glow.hsl(212, 0.30, 0.44)
         default: return Glow.hsl(Glow.batteryHue(model.day?.batteryNow ?? 60) - 8, 0.92, 0.44)
@@ -272,7 +281,7 @@ struct PagerView: View {
 
     /// A page's name as shown: its raw value, which is also its `-Section` launch argument, with a capital.
     static func title(_ item: Route) -> String {
-        item.rawValue.prefix(1).uppercased() + item.rawValue.dropFirst()
+        item == .pressure ? "Blood pressure" : item.rawValue.prefix(1).uppercased() + item.rawValue.dropFirst()
     }
 }
 

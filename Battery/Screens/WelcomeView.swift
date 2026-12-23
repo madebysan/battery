@@ -18,7 +18,7 @@ struct WelcomeView: View {
 
                 VStack(alignment: .leading, spacing: 18) {
                     point("heart", "Reads", "It asks for all of your Apple Health data once, so new measures can be added later without asking again. Today it uses heart rate, HRV, sleep, steps, activity, respiratory rate and weight.")
-                    point("square.and.pencil", "Writes", "Only a weight or blood pressure reading you enter yourself.")
+                    point("square.and.pencil", "Writes", "Only the weight and blood pressure you enter or import yourself.")
                     point("lock", "Stays here", "Everything is worked out on this iPhone. There is no account and no server.")
                 }
                 .padding(.top, 36)

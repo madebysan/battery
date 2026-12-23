@@ -139,12 +139,13 @@ nonisolated enum Reading {
     // MARK: - Weight
 
     /// The last step and the change over the period on show (30, 90 or 365 days).
-    static func weight(_ entries: [PointSample], days: Int, now: Date) -> String {
+    /// `recent` is false when the stretch on show ended before today, so it is not "the last" 30 days.
+    static func weight(_ entries: [PointSample], days: Int, now: Date, recent: Bool = true) -> String {
         guard let latest = entries.last else { return "No weight entries yet." }
         guard entries.count >= 2 else { return "One entry so far. A second one starts the trend." }
         let step = latest.value - entries[entries.count - 2].value
         let first = abs(step) < 0.05 ? "The same as the entry before" : "\(step < 0 ? "Down" : "Up") \(one(abs(step))) lb from the entry before"
-        let period = days >= 365 ? "the last year" : "the last \(days) days"
+        let period = days >= 364 ? (recent ? "the last year" : "that year") : (recent ? "the last \(days) days" : "those \(days) days")
         let from = now.addingTimeInterval(-Double(days) * 86400)
         guard let start = entries.first(where: { $0.date >= from }), start.date < latest.date else { return first + "." }
         let d = latest.value - start.value

@@ -8,13 +8,17 @@ import SwiftUI
 enum Period: String, CaseIterable, Identifiable {
     case day, week, month
     var id: String { rawValue }
+    var name: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+    /// How many days it covers, ending on the day chosen.
+    var days: Int { self == .day ? 1 : self == .week ? 7 : 30 }
 }
 
-/// The pill in the top bar: at the right in the pager, in the middle on pushed pages. It reads "Today"
-/// (or the day or period on show) and opens a menu: Today, Last 7 days, Last 30 days, and stepping back or forward a day.
+/// The date in the top bar, between two arrows. It names what is on show: the day, or with Week or Month chosen
+/// on the page, "Last 7 days" or the dates of an earlier stretch. The arrows step by that time frame; tapping the
+/// date opens the ruler to jump to a day.
 struct DaySwitcher: View {
     @Environment(AppModel.self) private var model
-    /// False on pages that only ever show one day (blood pressure, Diagnostics): the menu then only steps through days.
+    /// False on pages that only ever show one day (Today, Diagnostics): the date then always steps a day.
     var periods = true
     /// The pill's text colour. The pager passes the page's own colour; elsewhere it is ink.
     var color: Color = Glow.ink
@@ -24,8 +28,9 @@ struct DaySwitcher: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let single = model.period == .day || !periods
-        let title = single ? dayName : model.period == .week ? "Last 7 days" : "Last 30 days"
+        let stride = periods ? model.period.days : 1
+        let title = stride == 1 ? dayName : stretchTitle(stride)
+        let noun = stride == 1 ? "day" : model.period.rawValue
         // The date between two arrows. Swipe across it, or tap an arrow, to move a day; tap the date for the sheet
         // with the ruler and the periods. It lives in the top bar, above the row of pages,
         // so its swipe never reaches the pager's.
@@ -34,7 +39,7 @@ struct DaySwitcher: View {
         // right for the day before, left for the day after. Tap it for the sheet with the ruler and the periods.
         // It lives in the top bar, above the row of pages, so its swipe never reaches the pager's.
         HStack(spacing: 2) {
-            arrow("chevron.left", "Previous day", enabled: model.canGoBack) { step(-1) }
+            arrow("chevron.left", "Previous \(noun)", enabled: model.canGoBack) { step(-stride) }
             Button { picking = true } label: {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -48,16 +53,16 @@ struct DaySwitcher: View {
             .accessibilityLabel("Showing \(title)")
             // The top bar does not grow with text size, so a long press shows the date large.
             .accessibilityShowsLargeContentViewer { Text(title) }
-            .accessibilityHint(periods ? "Opens a sheet to choose a day, 7 days or 30 days" : "Opens a sheet to choose a day")
-            arrow("chevron.right", "Next day", enabled: model.canGoForward) { step(1) }
+            .accessibilityHint("Opens a sheet to choose a day")
+            arrow("chevron.right", "Next \(noun)", enabled: model.canGoForward) { step(stride) }
         }
         .contentShape(.rect)
         .highPriorityGesture(DragGesture(minimumDistance: 14).onEnded { drag in
             let x = drag.translation.width
             guard abs(x) > 28, abs(x) > abs(drag.translation.height) * 1.5 else { return }
-            step(x > 0 ? -1 : 1)
+            step(x > 0 ? -stride : stride)
         })
-        .sheet(isPresented: $picking) { DayPickerSheet(periods: periods) }
+        .sheet(isPresented: $picking) { DayPickerSheet() }
         .sensoryFeedback(.selection, trigger: model.dayIndex)
         .sensoryFeedback(.selection, trigger: model.period)
         .animation(reduceMotion ? Motion.fade : Motion.press, value: title)
@@ -77,12 +82,19 @@ struct DaySwitcher: View {
         .accessibilityLabel(name)
     }
 
-    /// Moving a day always shows that one day.
+    /// Steps by the time frame on show: a day, or a whole week or month. Near either end it stops at the first or last day.
     private func step(_ by: Int) {
-        let index = model.dayIndex + by
-        guard model.days.indices.contains(index) else { return }
-        model.period = .day
+        guard !model.days.isEmpty else { return }
+        let index = (model.dayIndex + by).clamped(0, model.days.count - 1)
+        guard index != model.dayIndex else { return }
         model.dayIndex = index
+    }
+
+    private func stretchTitle(_ count: Int) -> String {
+        guard let last = model.day?.day else { return "Battery" }
+        let first = model.days[max(0, model.dayIndex - count + 1)].day
+        let today = model.days.last?.day ?? last
+        return Fmt.stretchTitle(first: first, last: last, days: count, today: today, calendar: model.calendar)
     }
 
     /// "Today", "Yesterday", or a short date for anything older.
@@ -95,11 +107,10 @@ struct DaySwitcher: View {
 }
 
 /// The sheet behind the day pill: a ruler with one tick a day, today at the right end. The page behind follows
-/// as the ruler moves. Where the page has periods, the same sheet switches to 7 or 30 days.
+/// as the ruler moves. With Week or Month chosen, the day picked is the last one on show.
 struct DayPickerSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    var periods = true
     @State private var tick: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -122,17 +133,6 @@ struct DayPickerSheet: View {
 
             DayRuler(tick: $tick, days: model.days.map(\.day), calendar: model.calendar)
                 .padding(.top, 18)
-
-            if periods {
-                Picker("Show", selection: $model.period) {
-                    Text("One day").tag(Period.day)
-                    Text("Last 7 days").tag(Period.week)
-                    Text("Last 30 days").tag(Period.month)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 24)
-                .padding(.top, 14)
-            }
 
             HStack(spacing: 10) {
                 if back > 0 {
@@ -158,9 +158,8 @@ struct DayPickerSheet: View {
         .foregroundStyle(Glow.ink)
         .onAppear { tick = model.dayIndex }
         .onChange(of: tick) { old, new in
-            // Moving the ruler shows that one day; the first value is only the ruler taking its place.
+            // Moving the ruler moves the day on show; the first value is only the ruler taking its place.
             guard let new, old != nil, model.days.indices.contains(new), new != model.dayIndex else { return }
-            model.period = .day
             model.dayIndex = new
         }
         .sensoryFeedback(.selection, trigger: tick)
@@ -223,25 +222,3 @@ struct DayRuler: View {
     }
 }
 
-/// The weight page's pill: its own ranges, since weight is a trend over months, not a day.
-struct WeightPeriodMenu: View {
-    @Environment(AppModel.self) private var model
-    var color: Color = Glow.ink
-    /// True where the system already puts the button on glass (the right of the top bar), so the pill adds none.
-    var systemGlass = false
-
-    var body: some View {
-        @Bindable var model = model
-        Menu {
-            Picker("Show", selection: $model.weightPeriod) {
-                Text("Last 30 days").tag(Period.day)
-                Text("Last 90 days").tag(Period.week)
-                Text("Last year").tag(Period.month)
-            }
-        } label: {
-            TitlePill(text: model.weightPeriod == .day ? "Last 30 days" : model.weightPeriod == .week ? "Last 90 days" : "Last year", color: color, ownGlass: !systemGlass)
-        }
-        .sensoryFeedback(.selection, trigger: model.weightPeriod)
-        .accessibilityHint("Chooses 30 days, 90 days or a year")
-    }
-}

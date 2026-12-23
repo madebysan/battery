@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the blood pressure page shows at once. Its own type, not `Period`: this page reaches back a year.
+/// What the blood pressure page shows at once, and weight too. Its own type, not `Period`: these pages reach back a year.
 nonisolated enum PressureSpan: String, CaseIterable, Identifiable, Sendable {
     case day, week, month, year
     var id: String { rawValue }

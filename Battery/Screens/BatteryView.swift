@@ -15,6 +15,7 @@ struct BatteryView: View {
                        art: day.batteryKnown ? AnyView(BatteryLevelArt(level: day.batteryNow)) : nil,
                        artLift: BatteryLevelArt.lift, aura: !day.batteryKnown) {
                 hero(day)
+                TimeFramePicker(selection: Bindable(model).period, options: Period.allCases, name: \.name)
 
                 if !model.hasHeartData {
                     Card(title: "No heart rate found") {

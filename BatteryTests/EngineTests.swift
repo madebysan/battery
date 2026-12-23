@@ -1302,3 +1302,25 @@ struct Scenario {
         }
     }
 }
+
+@Suite struct TimeFrameTitleTests {
+    let cal = Calendar(identifier: .gregorian)
+
+    @Test func namesTheStretchOnShow() {
+        let today = cal.startOfDay(for: .now)
+        let back = cal.date(byAdding: .day, value: -20, to: today)!
+        let first = cal.date(byAdding: .day, value: -6, to: back)!
+        #expect(Fmt.stretchTitle(first: first, last: today, days: 7, today: today, calendar: cal) == "Last 7 days")
+        #expect(Fmt.stretchTitle(first: first, last: today, days: 364, today: today, calendar: cal) == "Last year")
+        #expect(Fmt.stretchTitle(first: first, last: back, days: 7, today: today, calendar: cal).contains("–"))
+        #expect(Fmt.stretchTitle(first: today, last: today, days: 1, today: today, calendar: cal).hasPrefix("Today"))
+    }
+
+    @Test func anEarlierStretchIsNotTheLast() {
+        let now = Date.now
+        let entries = (0..<5).map { PointSample(date: now.addingTimeInterval(-Double($0) * 4 * 86400), value: 170 + Double($0)) }.reversed()
+        let text = Reading.weight(Array(entries), days: 30, now: now, recent: false)
+        #expect(text.contains("those 30 days"))
+        #expect(!text.contains("the last 30 days"))
+    }
+}

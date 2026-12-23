@@ -38,7 +38,7 @@ struct BatteryCards: View {
             Card(title: "Level on waking", trailing: Fmt.range(model.baselines.usualWake).map { "Usual \($0)" }) {
                 HistoryBars(points: points, usual: model.baselines.usualWake, top: 100) { Glow.hsl(Glow.batteryHue($0), 0.85, 0.48) }
             }
-            HistorySummary(title: span == .week ? "Last 7 mornings" : "Last 30 mornings", points: points,
+            HistorySummary(title: span == .week ? "7 mornings" : "30 mornings", points: points,
                            rows: ("Average on waking", "Best morning", "Lowest morning"))
         }
     }
@@ -117,6 +117,7 @@ struct StressView: View {
                 Hero(label: day.isToday ? "Stress" : "Stress · average", value: shown.map(String.init) ?? "–",
                      verdict: "", sentence: Reading.stress(day, baselines: model.baselines),
                      accessory: AnyView(HeroGauge(fill: shown.map { Double($0) / 100 }, tint: Glow.hsl(stressHue, 0.7, 0.26), low: "Calm", high: "High stress")))
+                TimeFramePicker(selection: Bindable(model).period, options: Period.allCases, name: \.name)
 
                 if span == .day {
                     Card(title: day.isToday ? "Today so far" : "Through the day",
@@ -148,7 +149,7 @@ struct StressView: View {
                     Card(title: "Daily average", trailing: Fmt.range(model.baselines.usualStress).map { "Usual \($0)" }) {
                         HistoryBars(points: points, usual: model.baselines.usualStress, top: 80) { Glow.stressColor(model.tuning.zone($0)) }
                     }
-                    HistorySummary(title: span == .week ? "Last 7 days" : "Last 30 days", points: points,
+                    HistorySummary(title: span == .week ? "7 days" : "30 days", points: points,
                                    rows: ("Average", "Most stressed day", "Calmest day"))
                 }
                 howCard
@@ -179,6 +180,7 @@ struct SleepView: View {
                             : day.nightEstimated ? "No sleep reached Apple Health for this night. Battery used a typical night instead."
                             : "No sleep reached Apple Health for this night.")
                 }
+                TimeFramePicker(selection: Bindable(model).period, options: Period.allCases, name: \.name)
 
                 if span == .day, let sleep = day.sleep {
                     Card(title: "How the score adds up") {
@@ -210,7 +212,7 @@ struct SleepView: View {
                     Card(title: "Sleep score", trailing: Fmt.range(model.baselines.usualSleep).map { "Usual \($0)" }) {
                         HistoryBars(points: points, usual: model.baselines.usualSleep, top: 100) { _ in Glow.sleep }
                     }
-                    HistorySummary(title: span == .week ? "Last 7 nights" : "Last 30 nights", points: points,
+                    HistorySummary(title: span == .week ? "7 nights" : "30 nights", points: points,
                                    rows: ("Average score", "Best night", "Lowest night"))
                     let hours = model.history(span) { $0.sleep.map { $0.asleepMin / 60 } }
                     Card(title: "Hours asleep") {
@@ -277,6 +279,7 @@ struct StepsView: View {
                     .accessibilityHidden(true)
                     .stripEnds("0", "\(model.baselines.usualSteps == nil ? "Goal" : "A usual day") \(Fmt.whole(goal))")
                 Hero(label: "Steps", value: Fmt.whole(day.steps), verdict: verdict(day), sentence: week(day), accessory: AnyView(gauge))
+                TimeFramePicker(selection: Bindable(model).period, options: Period.allCases, name: \.name)
 
                 if span == .day {
                     Card(title: "By hour") {
@@ -296,7 +299,7 @@ struct StepsView: View {
                         HistoryBars(points: points, usual: model.baselines.usualSteps, top: top, unit: "steps") { _ in Glow.steps }
                         Note(Self.about)
                     }
-                    HistorySummary(title: span == .week ? "Last 7 days" : "Last 30 days", points: points,
+                    HistorySummary(title: span == .week ? "7 days" : "30 days", points: points,
                                    rows: ("Daily average", "Most steps", "Fewest steps"))
                 }
             }
@@ -388,6 +391,7 @@ struct HeartView: View {
                                                   tint: Glow.hsl(352, 0.6, 0.3),
                                                   low: day.hrMin.map { "\(day.isToday ? "Today's low" : "Low") \(Fmt.whole($0))" } ?? "Low",
                                                   high: day.hrMax.map { "\(day.isToday ? "Today's high" : "High") \(Fmt.whole($0))" } ?? "High")))
+                TimeFramePicker(selection: Bindable(model).period, options: Period.allCases, name: \.name)
 
                 pressureCard(day)
                 if span == .day {
@@ -412,7 +416,7 @@ struct HeartView: View {
                     Card(title: "Resting heart rate", trailing: Fmt.range(model.baselines.usualRHR).map { "Usual \($0)" }) {
                         HistoryBars(points: points, usual: model.baselines.usualRHR, top: 80, unit: "bpm") { _ in Glow.heart }
                     }
-                    HistorySummary(title: span == .week ? "Last 7 days" : "Last 30 days", points: points,
+                    HistorySummary(title: span == .week ? "7 days" : "30 days", points: points,
                                    rows: ("Average resting", "Highest", "Lowest"))
                 }
             }

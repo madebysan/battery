@@ -2,29 +2,33 @@ import SwiftUI
 
 struct WeightView: View {
     @Environment(AppModel.self) private var model
-    /// 30 days, 90 days or a year, chosen from the menu on the page title.
-    private var span: Period { model.weightPeriod }
-
-    private var days: Int { span == .day ? 30 : span == .week ? 90 : 365 }
+    /// Week, Month or Year, from the row under the hero; the arrows in the top bar step through them.
+    private var span: PressureSpan { model.weightSpan }
     @State private var logging = false
 
     var body: some View {
-        let all = model.weightEntries
-        let cutoff = Date.now.addingTimeInterval(-Double(days) * 86400)
-        let shown = all.filter { $0.date >= cutoff }
+        let window = WeightWindow(model)
+        // Entries up to the last day on show, and the ones inside the stretch.
+        let upTo = model.weightEntries.filter { $0.date < window.end }
+        let shown = upTo.filter { $0.date >= window.start }
+        // The hero sits above the time frame row, so the row never changes it: its words and strip always cover
+        // the 30 days up to the last day on show.
+        let heroFrom = model.calendar.date(byAdding: .day, value: -29, to: window.lastDay) ?? window.start
+        let month = upTo.filter { $0.date >= heroFrom }
         GlowScreen(hue: 34, calm: true) {
-            if let latest = all.last?.value {
+            if let latest = upTo.last?.value {
                 // A plain number, like every other hero: no count-up.
-                // The strip: where the latest entry sits between the period's lowest and highest.
-                let values = shown.map(\.value)
+                // The strip: where the latest entry sits between the 30 days' lowest and highest.
+                let values = month.map(\.value)
                 let place = values.min().flatMap { lo in values.max().flatMap { HeroGauge.share(latest, from: lo, to: $0) } }
                 // With one entry, or all the same, there is no range to place it in, so there is no strip.
-                Hero(label: "Weight", value: Fmt.one(latest), unit: "lb", verdict: "", sentence: Reading.weight(all, days: days, now: .now),
+                Hero(label: "Weight", value: Fmt.one(latest), unit: "lb", verdict: "", sentence: Reading.weight(upTo, days: 30, now: window.end, recent: window.lastDay >= window.today),
                      accessory: place == nil ? nil : AnyView(HeroGauge(fill: place, tint: Glow.hsl(34, 0.45, 0.3),
                                                   low: values.min().map { "Lowest \(Fmt.one($0))" } ?? "Lowest", high: values.max().map { "Highest \(Fmt.one($0))" } ?? "Highest")))
             } else {
                 Hero(label: "Weight", value: "–", verdict: "No entries yet", sentence: "Log your first weight below.")
             }
+            TimeFramePicker(selection: Bindable(model).weightSpan, options: [.week, .month, .year], name: \.name)
             AddButton(title: "Log weight") { logging = true }
 
             Card(title: "Trend") {
@@ -35,9 +39,9 @@ struct WeightView: View {
                 }
                 Note("Your weight entries from Apple Health, including the ones you log here. The line averages each entry with its neighbours, so it shows the direction and not every wobble.")
             }
-            if !all.isEmpty {
+            if !upTo.isEmpty {
                 // Every entry in the period on show, newest first; at least the last eight, so a quiet month is not empty.
-                let listed = Array(all.suffix(max(8, min(60, shown.count))))
+                let listed = Array(upTo.suffix(max(8, min(60, shown.count))))
                 Card(title: "Entries", trailing: listed.count == 1 ? "1 entry" : "\(listed.count) entries") {
                     Rows {
                         let recent = Array(listed.reversed())
@@ -52,10 +56,44 @@ struct WeightView: View {
             }
         }
         .sheet(isPresented: $logging) { WeightEntrySheet() }
+        // A new time frame starts again from today, as on the other pages' first look.
+        .onChange(of: model.weightSpan) { model.weightEnding = nil }
     }
 
     private func delta(_ d: Double) -> String {
         abs(d) < 0.05 ? "Same as the entry before" : "\(d < 0 ? "−" : "+")\(Fmt.one(abs(d))) lb from the entry before"
+    }
+}
+
+/// The stretch of days the weight page shows: from `start` up to (not including) `end`, the day after the last one.
+struct WeightWindow {
+    var lastDay: Date, firstDay: Date, start: Date, end: Date, today: Date
+
+    init(_ model: AppModel) {
+        let cal = model.calendar
+        today = cal.startOfDay(for: .now)
+        lastDay = min(model.weightEnding ?? today, today)
+        firstDay = cal.date(byAdding: .day, value: -(model.weightSpan.days - 1), to: lastDay) ?? lastDay
+        start = firstDay
+        end = cal.date(byAdding: .day, value: 1, to: lastDay) ?? lastDay
+    }
+}
+
+/// Weight's title in the top bar: the stretch on show between two arrows that step a week, month or year at a time.
+struct WeightStepper: View {
+    @Environment(AppModel.self) private var model
+    var color: Color = Glow.ink
+
+    var body: some View {
+        let window = WeightWindow(model)
+        let earliest = model.weightEntries.first?.date
+        PeriodStepper(title: Fmt.stretchTitle(first: window.firstDay, last: window.lastDay, days: model.weightSpan.days, today: window.today, calendar: model.calendar),
+                      noun: model.weightSpan.rawValue,
+                      canGoBack: earliest.map { $0 < window.start } ?? false,
+                      canGoForward: window.lastDay < window.today, color: color) { by in
+            let to = model.calendar.date(byAdding: .day, value: by * model.weightSpan.days, to: window.lastDay) ?? window.today
+            model.weightEnding = to >= window.today ? nil : to
+        }
     }
 }
 

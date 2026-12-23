@@ -361,7 +361,11 @@ final class HealthStore {
             HKQuantityType(.respiratoryRate), HKQuantityType(.oxygenSaturation), HKQuantityType(.appleSleepingWristTemperature),
             HKCategoryType(.sleepAnalysis),
         ]
-        for type in types {
+        // Steps and active energy reach the phone a few seconds after the app opens, as the watch syncs. They are
+        // watched only while the app runs, never with background delivery: waking the app for every step would cost
+        // battery for nothing the widget needs at once.
+        let foregroundOnly: [HKSampleType] = [HKQuantityType(.stepCount), HKQuantityType(.activeEnergyBurned)]
+        for type in types + foregroundOnly {
             let isSleep = type is HKCategoryType
             let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, _ in
                 // HealthKit's completion handler is not marked Sendable, but it is documented as safe to call
@@ -374,7 +378,9 @@ final class HealthStore {
             }
             observers.append(query)
             store.execute(query)
-            store.enableBackgroundDelivery(for: type, frequency: .hourly) { _, _ in }
+            if !foregroundOnly.contains(type) {
+                store.enableBackgroundDelivery(for: type, frequency: .hourly) { _, _ in }
+            }
         }
     }
 }

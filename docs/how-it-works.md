@@ -11,7 +11,7 @@ This guide covers Battery's pages, formulas, notifications, widgets, exports and
 - **Steps, heart and weight:** the day's values with history, and a ruler for quick weight entry that writes to Apple Health.
 - **Blood pressure:** opened from the heart page or the round button. A day, week, month or year at a time, up to a year back, with a two-hour grid for the week, averages by time of day, awake and asleep, and manual entry that writes to Apple Health. **Settings › Import blood pressure** saves averages from a CSV file, shows what it would add first, skips what is already there, and can remove everything it added. The file needs `start`, `end`, `systolic_avg` and `diastolic_avg` columns, with a UTC offset on each time; `measurements` is optional. On a day with imported detail, Battery leaves out Hilo's own daily average.
 
-Rows open history pages for the last 30 or 60 days. Tapping the date opens a ruler of days and the choice of one day, 7 days or 30.
+Rows open history pages for the last 30 or 60 days. A row of buttons under each number picks Day, Week or Month (weight and blood pressure add Year); the arrows beside the date step by that time frame, and tapping the date opens a ruler of days.
 
 ## The formulas
 

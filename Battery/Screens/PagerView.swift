@@ -125,9 +125,9 @@ struct PagerView: View {
             ToolbarItem(placement: .principal) {
                 Group {
                     if current == .weight {
-                        WeightPeriodMenu(color: Glow.ink.opacity(0.72), systemGlass: true)
+                        WeightStepper(color: Glow.ink.opacity(0.72))
                     } else {
-                        // Today is always one day, so its sheet has no 7 or 30 days.
+                        // Today is always one day, so its date always steps a day.
                         DaySwitcher(periods: current != .today, color: Glow.ink.opacity(0.72), systemGlass: true)
                     }
                 }

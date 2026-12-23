@@ -21,8 +21,9 @@ struct PressureView: View {
         // Only the days Battery has loaded have sleep to go by.
         let asleep = Set(model.days.flatMap(\.pressureAsleep).map(\.date))
         GlowScreen(hue: 286, calm: true, strength: 0.68) {
-            hero(period, all: all)
-            PressureSpanPicker(span: $model.pressureSpan)
+            // The hero sits above the time frame row, so the row never changes it: it is always the last day on show.
+            hero(PressurePeriod(.day, ending: period.lastDay, all: all, calendar: model.calendar), all: all)
+            TimeFramePicker(selection: $model.pressureSpan, options: PressureSpan.allCases, name: \.name)
             if all.isEmpty {
                 Card(title: "No readings yet") {
                     Note("Nothing has reached Apple Health in the last year. Some cuffs and bands save only a daily summary, or sync late. You can log a reading yourself with Log a reading, below.")
@@ -76,16 +77,7 @@ struct PressureView: View {
     }
 
     private func title(_ period: PressurePeriod) -> String {
-        let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
-        if period.span == .day {
-            let short = period.lastDay.formatted(day)
-            if model.calendar.isDateInToday(period.lastDay) || model.calendar.isDateInYesterday(period.lastDay) {
-                return "\(Fmt.dayTitle(period.lastDay, calendar: model.calendar)) · \(short)"
-            }
-            return period.lastDay.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
-        }
-        if period.lastDay >= today { return period.span == .year ? "Last year" : "Last \(period.span.days) days" }
-        return "\(period.firstDay.formatted(day)) – \(period.lastDay.formatted(day))"
+        Fmt.stretchTitle(first: period.firstDay, last: period.lastDay, days: period.span.days, today: today, calendar: model.calendar)
     }
 
     // MARK: Cards
@@ -218,86 +210,6 @@ struct PressureView: View {
 }
 
 // MARK: - Controls
-
-/// Day, Week, Month, Year: one capsule with the chosen one in ink.
-private struct PressureSpanPicker: View {
-    @Binding var span: PressureSpan
-    @Namespace private var chosen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(PressureSpan.allCases) { item in
-                Button {
-                    withAnimation(reduceMotion ? Motion.fade : Motion.select) { span = item }
-                } label: {
-                    Text(item.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .foregroundStyle(span == item ? .white : Glow.mute)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background {
-                            if span == item { Capsule().fill(Glow.ink).matchedGeometryEffect(id: "chosen", in: chosen) }
-                        }
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(RowPressStyle())
-                .accessibilityAddTraits(span == item ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background(Glow.ink.opacity(0.07), in: Capsule())
-        .padding(.horizontal, 16)
-        .sensoryFeedback(.selection, trigger: span)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Period")
-    }
-}
-
-/// The period in the top bar between two arrows, like the date on the main pages. Swiping across it steps too.
-private struct PeriodStepper: View {
-    var title: String
-    var noun: String
-    var canGoBack: Bool
-    var canGoForward: Bool
-    var step: (Int) -> Void
-
-    var body: some View {
-        HStack(spacing: 2) {
-            arrow("chevron.left", "Previous \(noun)", enabled: canGoBack, by: -1)
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .contentTransition(.opacity)
-                .frame(minWidth: 132, minHeight: 44)
-                .accessibilityLabel("Showing \(title)")
-                .accessibilityShowsLargeContentViewer { Text(title) }
-            arrow("chevron.right", "Next \(noun)", enabled: canGoForward, by: 1)
-        }
-        .foregroundStyle(Glow.ink)
-        .contentShape(.rect)
-        .highPriorityGesture(DragGesture(minimumDistance: 14).onEnded { drag in
-            let x = drag.translation.width
-            guard abs(x) > 28, abs(x) > abs(drag.translation.height) * 1.5, x > 0 ? canGoBack : canGoForward else { return }
-            step(x > 0 ? -1 : 1)
-        })
-        .sensoryFeedback(.selection, trigger: title)
-    }
-
-    private func arrow(_ symbol: String, _ name: String, enabled: Bool, by: Int) -> some View {
-        Button { step(by) } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Glow.ink.opacity(enabled ? 0.6 : 0.18))
-                .frame(width: 36, height: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(RowPressStyle())
-        .disabled(!enabled)
-        .accessibilityLabel(name)
-    }
-}
 
 // MARK: - Entry
 

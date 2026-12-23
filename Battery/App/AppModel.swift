@@ -62,6 +62,8 @@ final class AppModel {
     private(set) var isRefreshing = false
     /// Seconds between automatic reads when notices arrive in a burst.
     private static let refreshGap: TimeInterval = 60
+    /// On screen, readings that arrive just after a read are shown within seconds, not a minute later.
+    private static let onScreenGap: TimeInterval = 8
     private var catchUpPending = false
     private var catchUpFull = false
     /// When the whole history was last read. Today-only reads lean on it, so it is not allowed to get old.
@@ -77,7 +79,9 @@ final class AppModel {
     /// What the measure pages show: one day, or the last 7 or 30. Chosen from the menu on the day title.
     var period: Period = .day
     /// The weight page's own range: `.day` is 30 days, `.week` 90 days, `.month` a year.
-    var weightPeriod: Period = .day
+    /// Weight's time frame: Week, Month or Year (a day holds one entry at most), and the last day on show (nil is today).
+    var weightSpan: PressureSpan = .month
+    var weightEnding: Date?
     /// What the blood pressure page shows at once. `-PressureSpan year` opens on another one, for screenshots.
     var pressureSpan = UserDefaults.standard.string(forKey: "PressureSpan").flatMap(PressureSpan.init) ?? .week
     /// How many days the history pages show: 30 or 60. Everything they draw is already in `days`.
@@ -142,6 +146,10 @@ final class AppModel {
             // Coming back seconds after the last read (Control Center, a system alert) is not worth another.
             if let last = lastRefresh, Date.now.timeIntervalSince(last) < 20 { return }
             await refresh(isWaitingForNight ? .full : .today)
+            // The watch syncs as the phone wakes, so what it holds often lands a few seconds after this first read.
+            // One more read shortly after catches it, in case Apple Health does not announce the new readings.
+            try? await Task.sleep(for: .seconds(6))
+            if isOnScreen, phase == .ready { await refresh(.today) }
         case .loading:
             break
         }
@@ -236,7 +244,8 @@ final class AppModel {
         }
         // A night can reach back before midnight, so sleep arriving means the whole history is read again.
         let kind: RefreshKind = sleep ? .full : .today
-        let wait = lastRefresh.map { Self.refreshGap - Date.now.timeIntervalSince($0) } ?? 0
+        let gap = isOnScreen ? Self.onScreenGap : Self.refreshGap
+        let wait = lastRefresh.map { gap - Date.now.timeIntervalSince($0) } ?? 0
         if wait <= 0 {
             await refresh(kind)
         } else if isOnScreen {
@@ -589,8 +598,10 @@ final class AppModel {
     // MARK: - History for charts
 
     func history(_ span: Period, _ value: (DayResult) -> Double?) -> [HistoryPoint] {
-        let count = span == .week ? 7 : 30
+        // The stretch ends on the day chosen, so stepping back a week shows the week before.
+        let end = days.indices.contains(dayIndex) ? dayIndex : days.count - 1
         let selected = day?.day
-        return days.suffix(count).map { HistoryPoint(day: $0.day, value: value($0), selected: $0.day == selected) }
+        guard end >= 0 else { return [] }
+        return days[max(0, end - span.days + 1)...end].map { HistoryPoint(day: $0.day, value: value($0), selected: $0.day == selected) }
     }
 }

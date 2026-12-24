@@ -2,35 +2,6 @@ import Foundation
 import Observation
 import WidgetKit
 
-/// What is saved between launches: computed results only.
-struct CacheFile: Codable {
-    var savedAt: Date
-    var baselines: Baselines
-    var summaries: [DaySummary]
-
-    private static var url: URL? {
-        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-        return dir.appendingPathComponent("battery-summary.json")
-    }
-
-    static func load() -> CacheFile? {
-        guard let url, let data = try? Data(contentsOf: url) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(CacheFile.self, from: data)
-    }
-
-    func save() {
-        guard var url = Self.url else { return }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(self) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: [.atomic, .completeFileProtection])
-        url.keepOutOfBackups()
-    }
-}
-
 @Observable
 final class AppModel {
     enum Phase: Equatable {
@@ -50,6 +21,8 @@ final class AppModel {
     /// True while the app's window is in front. Set by the app as the scene comes and goes.
     private(set) var isOnScreen = false
     private static let demoKey = "useDemoData"
+    /// Set once Apple Health has been connected and watched for new readings.
+    private static let watchesKey = "watchesHealth"
 
     var phase: Phase = .launching
     var isDemo = false
@@ -58,8 +31,14 @@ final class AppModel {
     private(set) var days: [DayResult] = []
     private(set) var raw: RawData?
     private(set) var lastRefresh: Date?
-    private(set) var lastKnown: CacheFile?
     private(set) var isRefreshing = false
+    /// The read of Apple Health under way, and the one that follows it. Whatever is asked for during a read goes into
+    /// that one follow-up, because the read under way may already be past what has just changed.
+    private var reading: Task<Void, Never>?
+    private var followUp: (kind: RefreshKind, task: Task<Void, Never>)?
+    private var starting: Task<Void, Never>?
+    /// Weight and blood pressure entered since the last read began. Apple Health has them, but that read may not.
+    private var justSaved: (weight: [PointSample], pressure: [PressureReading]) = ([], [])
     /// Seconds between automatic reads when notices arrive in a burst.
     private static let refreshGap: TimeInterval = 60
     /// On screen, readings that arrive just after a read are shown within seconds, not a minute later.
@@ -88,7 +67,9 @@ final class AppModel {
     var historySpan = 30
 
     let calendar = Calendar.current
-    private let health = HealthStore()
+    private let health: HealthStore
+
+    init(health: HealthStore = HealthStore()) { self.health = health }
 
     var day: DayResult? { days.indices.contains(dayIndex) ? days[dayIndex] : nil }
     var today: DayResult? { days.last }
@@ -112,9 +93,18 @@ final class AppModel {
     // MARK: - Starting up
 
     func start() async {
+        // The window and a notice from Apple Health can both ask; they share one start.
+        if let starting { return await starting.value }
         guard phase == .launching else { return }
-        lastKnown = CacheFile.load()
+        let task = Task { await launch() }
+        starting = task
+        await task.value
+        starting = nil
+    }
+
+    private func launch() async {
         Self.clearOldExports()
+        Self.removeOldSummary()
         #if targetEnvironment(simulator)
         // The Simulator's Apple Health is empty, so it shows demo data unless a test asks for the real path.
         let simulator = !ProcessInfo.processInfo.arguments.contains("-RealHealth")
@@ -130,6 +120,17 @@ final class AppModel {
         }
     }
 
+    /// Reads Apple Health, or shows the welcome page if the app has never asked for access: that page is the only
+    /// place that asks, and reading before asking can only fail.
+    func readOrWelcome() async {
+        guard !isDemo else { return }
+        // Someone who has answered the sheet belongs on the reading, even if the system fails to say whether it must be shown.
+        let ask = await health.accessRequested() ? false : await health.needsAccessRequest()
+        // Demo data may have been switched on in the meantime.
+        guard !isDemo else { return }
+        if ask { phase = .welcome } else { await refresh() }
+    }
+
     /// The window has come to the front. Whatever state a background wake-up left behind is put right here:
     /// Apple Health cannot be read while the phone is locked, so a wake-up in a pocket can end in "failed"
     /// (or on the welcome screen) with nobody looking.
@@ -141,7 +142,7 @@ final class AppModel {
         case .welcome:
             if !isDemo, !(await health.needsAccessRequest()) { await refresh() }
         case .failed:
-            await refresh()
+            await readOrWelcome()
         case .ready:
             // Coming back seconds after the last read (Control Center, a system alert) is not worth another.
             if let last = lastRefresh, Date.now.timeIntervalSince(last) < 20 { return }
@@ -160,22 +161,34 @@ final class AppModel {
     func connect() async {
         do {
             try await health.requestAccess()
-            setDemo(false)
+            leaveDemo()
+            watch()
+            // Access was asked for a moment ago, so this reads without checking again and cannot return to the welcome page.
+            Task { await refresh() }
         } catch {
             phase = .failed("Apple Health did not open: \(error.localizedDescription)")
         }
     }
 
     func setDemo(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: Self.demoKey)
+        guard on else {
+            leaveDemo()
+            Task { await readOrWelcome() }
+            return
+        }
+        UserDefaults.standard.set(true, forKey: Self.demoKey)
         days = []
         raw = nil
-        if on {
-            loadDemo()
-        } else {
-            isDemo = false
-            Task { await refresh() }
-        }
+        justSaved = ([], [])
+        loadDemo()
+    }
+
+    private func leaveDemo() {
+        UserDefaults.standard.set(false, forKey: Self.demoKey)
+        days = []
+        raw = nil
+        isDemo = false
+        phase = .loading
     }
 
     private func loadDemo() {
@@ -187,51 +200,113 @@ final class AppModel {
 
     // MARK: - Reading and scoring
 
+    /// Returns once a read that began after this call has finished.
     func refresh(_ wanted: RefreshKind = .full) async {
-        guard !isDemo, !isRefreshing else { return }
-        isRefreshing = true
+        guard !isDemo else { return }
+        if let next = followUp {
+            if wanted == .full { followUp?.kind = .full }
+            await next.task.value
+        } else if let current = reading {
+            let task = Task {
+                await current.value
+                let kind = followUp?.kind ?? wanted
+                reading = followUp?.task
+                followUp = nil
+                await read(kind)
+                readingEnded()
+            }
+            followUp = (wanted, task)
+            await task.value
+        } else {
+            isRefreshing = true
+            if days.isEmpty { phase = .loading }
+            // Its own task, so a page that goes away does not take down a read others are waiting for.
+            let task = Task {
+                await read(wanted)
+                readingEnded()
+            }
+            reading = task
+            await task.value
+        }
+    }
+
+    private func readingEnded() {
+        guard followUp == nil else { return }
+        reading = nil
+        isRefreshing = false
+    }
+
+    private func read(_ wanted: RefreshKind) async {
+        guard !isDemo else { return }
         if days.isEmpty { phase = .loading }
+        justSaved = ([], [])
         let now = Date.now, today = calendar.startOfDay(for: now)
-        let tuning = tuning, calendar = calendar
+        let calendar = calendar
         do {
             var done = false
             // While last night's sleep is still missing, the quick read is not enough: a night starts before
-            // midnight, where the quick read does not look. A full read is made instead, two minutes apart at most.
+            // midnight, in yesterday's numbers, which the quick read leaves alone. A full read is made instead, two minutes apart at most.
             let nightDue = isWaitingForNight && (lastFullLoad.map { now.timeIntervalSince($0) > 120 } ?? true)
-            if wanted == .today, !nightDue, var data = raw, days.last?.day == today,
+            if wanted == .today, !nightDue, raw != nil, days.last?.day == today,
                let full = lastFullLoad, now.timeIntervalSince(full) < Self.fullLoadEvery {
                 // The frequent path: today's readings only, and today's numbers only.
-                data.replace(from: today, with: try await health.load(from: today, to: now, calendar: calendar, pastYear: false))
-                let previous = EngineOutput(baselines: baselines, days: days)
-                if !isDemo, let out = Engine.updateToday(raw: data, tuning: tuning, now: now, calendar: calendar, previous: previous) {
-                    raw = data
-                    apply(out, saveSummaries: false)
-                    done = true
+                let part = try await health.load(from: today, to: now, calendar: calendar, pastYear: false)
+                // Everything else is taken as it is now, not as it was before the wait: a tuning value may have changed.
+                guard !isDemo else { return }
+                if var data = raw {
+                    data.replace(from: today, with: part)
+                    let added = addJustSaved(to: &data)
+                    let previous = EngineOutput(baselines: baselines, days: days)
+                    if let out = Engine.updateToday(raw: data, tuning: tuning, now: added ? .now : now, calendar: calendar, previous: previous) {
+                        raw = data
+                        apply(out)
+                        done = true
+                    }
                 }
             }
             if !done {
                 let from = calendar.date(byAdding: .day, value: -(Self.historyDays - 1), to: today) ?? now
-                let data = try await health.load(from: from, to: now, calendar: calendar)
+                var data = try await health.load(from: from, to: now, calendar: calendar)
                 // Two passes over 62 days take about a tenth of a second, so they run off the main thread.
-                let out = await Task.detached { Engine.run(raw: data, tuning: tuning, now: now, calendar: calendar) }.value
-                if !isDemo {
-                    raw = data
-                    apply(out, saveSummaries: true)
-                    lastFullLoad = now
-                }
+                let used = tuning
+                let out = await Task.detached { [data] in Engine.run(raw: data, tuning: used, now: now, calendar: calendar) }.value
+                guard !isDemo else { return }
+                let added = addJustSaved(to: &data)
+                raw = data
+                lastFullLoad = now
+                // A tuning value moved or a reading entered while this was being worked out is not in it yet.
+                if added || tuning != used { recompute() } else { apply(out) }
             }
             lastRefresh = .now
-            watchForNewReadings()
+            watch()
         } catch {
-            if days.isEmpty { phase = .failed("Could not read Apple Health: \(error.localizedDescription)") }
+            if days.isEmpty, !isDemo { phase = .failed("Could not read Apple Health: \(error.localizedDescription)") }
         }
-        isRefreshing = false
+    }
+
+    /// Puts back what was entered by hand while the read was under way, unless the read already returned it.
+    /// Only those: anything older that Apple Health no longer has was removed there and stays removed.
+    private func addJustSaved(to data: inout RawData) -> Bool {
+        var added = false
+        for entry in justSaved.weight where data.add(weight: entry) { added = true }
+        for entry in justSaved.pressure where data.add(pressure: entry) { added = true }
+        return added
     }
 
     /// Asks Apple Health to tell the app when new readings arrive, including while it is closed.
-    /// Called at launch as well as after a refresh, because a background wake-up starts the app without its window.
-    func watchForNewReadings() {
-        guard !isDemo, HealthStore.isAvailable else { return }
+    /// Called at launch, because a background wake-up starts the app without its window.
+    /// Before access has been asked for there is nothing to watch, and Apple Health would answer with errors.
+    func watchForNewReadings() async {
+        // Remembered from earlier, so a wake-up with the phone locked does not depend on Apple Health answering first.
+        guard !isDemo else { return }
+        if UserDefaults.standard.bool(forKey: Self.watchesKey) { return watch() }
+        if await health.accessRequested() { watch() }
+    }
+
+    /// For when access is known to have been asked for: just after asking, and after every read that worked.
+    private func watch() {
+        guard !isDemo else { return }
+        UserDefaults.standard.set(true, forKey: Self.watchesKey)
         health.observeNewReadings { [weak self] sleep in await self?.readingsArrived(sleep: sleep) }
     }
 
@@ -242,11 +317,15 @@ final class AppModel {
             await start()
             return
         }
+        // Nothing can be read before access has been asked for, and the welcome page must not be replaced by an error.
+        // Someone connected can be on that page too, after an iOS update brought new types to ask for; the rest still reads.
+        if phase == .welcome, !(await health.accessRequested()) { return }
         // A night can reach back before midnight, so sleep arriving means the whole history is read again.
         let kind: RefreshKind = sleep ? .full : .today
         let gap = isOnScreen ? Self.onScreenGap : Self.refreshGap
         let wait = lastRefresh.map { gap - Date.now.timeIntervalSince($0) } ?? 0
-        if wait <= 0 {
+        // In the background a notice that comes during a read joins the follow-up at once: there is no later catch-up for it.
+        if wait <= 0 || (isRefreshing && !isOnScreen) {
             await refresh(kind)
         } else if isOnScreen {
             // The watch hands types over one after another. A notice that lands just after a refresh
@@ -268,10 +347,10 @@ final class AppModel {
     /// a refresh does the same work off the main thread.
     func recompute() {
         guard let raw else { return }
-        apply(Engine.run(raw: raw, tuning: tuning, now: isDemo ? raw.to : .now, calendar: calendar), saveSummaries: true)
+        apply(Engine.run(raw: raw, tuning: tuning, now: isDemo ? raw.to : .now, calendar: calendar))
     }
 
-    private func apply(_ out: EngineOutput, saveSummaries: Bool) {
+    private func apply(_ out: EngineOutput) {
         let selected = day?.day
         let first = days.isEmpty
         let wasLatest = days.isEmpty || dayIndex == days.count - 1
@@ -294,12 +373,6 @@ final class AppModel {
         phase = .ready
         writeWidgetSnapshot()
         updateNotifications()
-        if saveSummaries, !isDemo {
-            CacheFile(savedAt: .now, baselines: baselines, summaries: days.map {
-                DaySummary(day: $0.day, batteryEnd: $0.batteryNow, wakeLevel: $0.wakeLevel,
-                           stressAvg: $0.stressAvg, sleepScore: $0.sleep?.score, steps: $0.steps)
-            }).save()
-        }
     }
 
     /// The most recent day before this one that has a blood pressure reading.
@@ -371,11 +444,11 @@ final class AppModel {
         let entry = PointSample(date: .now, value: value)
         if !isDemo {
             do { try await health.saveWeight(pounds: value, date: entry.date) } catch { return false }
+            justSaved.weight.append(entry)
         }
         // An export made before the next refresh must include the reading just saved.
         if var data = raw {
-            data.weight.append(entry)
-            data.to = max(data.to, entry.date)
+            _ = data.add(weight: entry)
             raw = data
         }
         recompute()
@@ -390,9 +463,10 @@ final class AppModel {
             do {
                 try await health.savePressure(systolic: entry.systolic, diastolic: entry.diastolic, date: entry.date)
             } catch { return false }
+            justSaved.pressure.append(entry)
         }
         if var data = raw {
-            data.pressure.append(entry)
+            _ = data.add(pressure: entry)
             // Demo data stops at the moment it was generated; move its end forward so the new reading counts.
             if isDemo { data.to = max(data.to, entry.date.addingTimeInterval(1)) }
             raw = data
@@ -418,9 +492,8 @@ final class AppModel {
         await refreshAfterImport()
     }
 
-    /// A refresh already running may have read Apple Health before the change, so wait for it and read again.
+    /// A refresh already running may have read Apple Health before the change; this one always reads after it.
     private func refreshAfterImport() async {
-        while isRefreshing, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
         await refresh()
     }
 
@@ -503,11 +576,12 @@ final class AppModel {
         notifyBlocked = await Notifier.shared.isDenied()
     }
 
-    /// Sends or schedules whatever is due, from the day as just worked out. Never on demo data.
+    /// Sends or schedules whatever is due, from the day as just worked out. Never on demo data, where the only thing
+    /// left to do is to take back an evening one, set from real readings, that has since been switched off.
     private func updateNotifications() {
-        guard !isDemo else { return }
-        let today = today, baselines = baselines, tuning = tuning, calendar = calendar
         let on = notifyAll
+        guard !isDemo || !(on && notifyEvening) else { return }
+        let today = isDemo ? nil : today, baselines = baselines, tuning = tuning, calendar = calendar
         let (morning, evening, stress, tips) = (on && notifyMorning, on && notifyEvening, on && notifyStress, on && notifyTips)
         let (at, needed) = (notifyEveningAt, notifyStressMinutes)
         Task {
@@ -593,6 +667,11 @@ final class AppModel {
         where name.hasPrefix("battery-export-") && name.hasSuffix(".json") {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
+    }
+
+    /// Earlier versions kept a file of daily results that nothing read. It is health data, so it is not left behind.
+    nonisolated static func removeOldSummary() {
+        try? FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: "battery-summary.json"))
     }
 
     // MARK: - History for charts

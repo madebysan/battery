@@ -35,7 +35,7 @@ Seven: Headline, Six tiles, Where it is heading, Battery and stress, Through the
 
 Battery writes one file for its widgets in a folder shared by the app and its widget extension. It includes the headline, the six Today tiles, the battery curve and forecast, and any available sleep times and stages. The file can contain more than the widget you choose to display. Removing a widget from the Home Screen doesn't stop Battery from updating this file.
 
-The app keeps a separate file with your baselines and daily summaries of battery, stress, sleep and steps. It reads detailed samples from Apple Health when it refreshes. It also remembers your settings, when it first received the night's sleep data and when it last sent certain notifications.
+The app keeps no other file of health data: it reads Apple Health again when it refreshes and works everything out from that. It also remembers your settings, that Apple Health is connected, when it first received the night's sleep data and when it last sent certain notifications.
 
 ## Exports
 

@@ -19,6 +19,7 @@
 		38361BA6F2248277C2B92956 /* BatteryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF585B127AC855161A62AF3 /* BatteryApp.swift */; };
 		3EC0C91974BC9C8381E918A6 /* ReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CD07D013DE080A6DF57F821 /* ReplayTests.swift */; };
 		46955CAFE1DD9B978F50CF69 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8369EECFC4E1DFCBB33BC41 /* WidgetSnapshot.swift */; };
+		4CA8ECB4CD34E42C618918DE /* ReadingFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D186D3C32DE841047899E0B /* ReadingFlowTests.swift */; };
 		534353FBC5F28A73866F6117 /* MetricViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C767361FFB00274962E4F66 /* MetricViews.swift */; };
 		5373564C5A01F5997443572E /* SleepCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A5EDC6387F85DFCFC5AFF4 /* SleepCharts.swift */; };
 		55692CDB59009671297BA709 /* History.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50E5440F17BCCE9D012353FF /* History.swift */; };
@@ -93,6 +94,7 @@
 
 /* Begin PBXFileReference section */
 		03B17F6FD99AA3DA946FDCFC /* HealthTypesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthTypesTests.swift; sourceTree = "<group>"; };
+		0D186D3C32DE841047899E0B /* ReadingFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingFlowTests.swift; sourceTree = "<group>"; };
 		11FDA8F3538277CF6B3740EC /* HealthArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthArchive.swift; sourceTree = "<group>"; };
 		156274C23A60EF3FF2A79971 /* Summary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Summary.swift; sourceTree = "<group>"; };
 		163C51CDB25848F5D582CA37 /* PressureImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PressureImportTests.swift; sourceTree = "<group>"; };
@@ -258,6 +260,7 @@
 				03B17F6FD99AA3DA946FDCFC /* HealthTypesTests.swift */,
 				163C51CDB25848F5D582CA37 /* PressureImportTests.swift */,
 				7CEBA7A5321AE25F23219989 /* PressurePeriodTests.swift */,
+				0D186D3C32DE841047899E0B /* ReadingFlowTests.swift */,
 				1CD07D013DE080A6DF57F821 /* ReplayTests.swift */,
 			);
 			path = BatteryTests;
@@ -479,6 +482,7 @@
 				AD57E280F06AAF06F7EF0970 /* HealthTypesTests.swift in Sources */,
 				C495027EA4D0111CADD852B9 /* PressureImportTests.swift in Sources */,
 				B74E849F8BED98C8909EC38B /* PressurePeriodTests.swift in Sources */,
+				4CA8ECB4CD34E42C618918DE /* ReadingFlowTests.swift in Sources */,
 				3EC0C91974BC9C8381E918A6 /* ReplayTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -62,11 +62,6 @@ nonisolated struct HealthArchive: Codable, Sendable {
         return String(format: "battery-export-health-\(range.rawValue)-%04d-%02d-%02d.json", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    /// How many measures and rows it holds, for a line under the button.
-    var size: (measures: Int, rows: Int) {
-        (daily.count + events.count, (Array(daily.values) + Array(events.values)).reduce(0) { $0 + $1.rows.count })
-    }
-
     func json() throws -> Data { try ExportFile.compactJSON(self) }
 
     /// "HKQuantityTypeIdentifierStepCount" → "StepCount".

@@ -124,6 +124,16 @@ nonisolated enum Nudge {
         return Message(title: title, body: body)
     }
 
+    /// The evening notification to leave waiting with the system, and when it goes off. Nil means none should be
+    /// waiting: it is switched off or not allowed, there is no day to write about, or its hour has passed.
+    static func eveningToSchedule(_ day: DayResult?, isOn: Bool, isAllowed: Bool, minutes: Int, now: Date, baselines: Baselines,
+                                  tuning: Tuning, calendar: Calendar) -> (message: Message, at: Date)? {
+        guard isOn, isAllowed, let day, day.isToday,
+              let at = calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: now), at > now,
+              let message = evening(day, baselines: baselines, tuning: tuning) else { return nil }
+        return (message, at)
+    }
+
     // MARK: - High stress
 
     /// Minutes in the high zone among the scored blocks of the last hour.

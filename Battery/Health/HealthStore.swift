@@ -3,9 +3,12 @@ import HealthKit
 
 /// The only code that talks to Apple Health. It reads readings into plain `RawData`
 /// and writes back weight and blood pressure: what the user typed in, or a file they chose to import.
-final class HealthStore {
+class HealthStore {
     private let store = HKHealthStore()
-    private var observers: [HKObserverQuery] = []
+    /// One running observer per type. One started before access was asked for is taken out, so it is started again after.
+    private var observers: [HKSampleType: HKObserverQuery] = [:]
+    /// Types Apple Health has been asked to wake the app for. One it refuses is taken out again, so it is asked next time.
+    private var delivered: Set<HKSampleType> = []
 
     static var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
@@ -54,13 +57,23 @@ final class HealthStore {
         return status != .unnecessary
     }
 
+    /// True once the person has answered the permission sheet, whatever they answered. Unlike `needsAccessRequest` it
+    /// stays true when a later version asks for more. It asks about weight because the system only tells an app about
+    /// types it writes, and all are asked for together. The system call waits for Apple Health to answer, which can
+    /// take long just after an install, so it is never made on the main thread: the app would open to a blank screen.
+    func accessRequested() async -> Bool {
+        guard Self.isAvailable else { return false }
+        return await Task.detached { [store] in store.authorizationStatus(for: HKQuantityType(.bodyMass)) != .notDetermined }.value
+    }
+
     func requestAccess() async throws {
         try await store.requestAuthorization(toShare: writeTypes, read: readTypes)
     }
 
     // MARK: - Reading
 
-    /// `pastYear` reaches back a year for weight and blood pressure. The frequent today-only read passes false.
+    /// `pastYear` reaches back a year for weight and blood pressure. The frequent today-only read passes false,
+    /// and gets the whole of last night with it.
     func load(from: Date, to: Date, calendar: Calendar, pastYear: Bool = true) async throws -> RawData {
         var raw = RawData(from: from, to: to)
         let anchor = calendar.startOfDay(for: from)
@@ -110,7 +123,15 @@ final class HealthStore {
             PointSample(date: $0.startDate, value: $0.quantity.doubleValue(for: .pound()))
         }
 
-        raw.sleep = try await sleep(range, calendar: calendar)
+        if pastYear {
+            raw.sleep = try await sleep(range, calendar: calendar)
+        } else {
+            // The night in progress is chosen from the same samples the full read sees, back to the evening it began.
+            // The day before that is read as well, because the sources of a sleep under way at 6 PM are chosen with that day.
+            let evening = RawIndex.nightWindow(anchor).lowerBound
+            let before = RawIndex.nightWindow(calendar.date(byAdding: .day, value: -1, to: anchor) ?? anchor).lowerBound
+            raw.sleep = try await sleep(HKQuery.predicateForSamples(withStart: before, end: to), calendar: calendar).filter { $0.start >= evening }
+        }
 
         // Blood pressure is stored as two readings taken at the same moment; pair them by time.
         let mmHg = HKUnit.millimeterOfMercury()
@@ -158,12 +179,8 @@ final class HealthStore {
             predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: range)],
             sortDescriptors: [SortDescriptor(\.startDate)]
         ).result(for: store)
-        // Several apps can write sleep. On a night the Apple Watch recorded, use only its samples so the night is
-        // not double counted. Decided night by night, so a night the watch was off still counts from another source.
-        func isWatch(_ s: HKCategorySample) -> Bool { s.sourceRevision.productType?.hasPrefix("Watch") == true }
-        func night(_ s: HKCategorySample) -> Date { RawIndex.wakeDay(for: s.startDate, calendar: calendar) }
-        let watchNights = Set(all.filter(isWatch).map(night))
-        return all.filter { isWatch($0) || !watchNights.contains(night($0)) }.compactMap { s in
+        var watch: [SleepSegment] = [], others: [SleepSegment] = []
+        for s in all {
             let stage: SleepStage? = switch HKCategoryValueSleepAnalysis(rawValue: s.value) {
             case .inBed: .inBed
             case .awake: .awake
@@ -173,8 +190,11 @@ final class HealthStore {
             case .asleepUnspecified: .unspecified
             default: nil
             }
-            return stage.map { SleepSegment(start: s.startDate, end: s.endDate, stage: $0) }
+            guard let stage else { continue }
+            let segment = SleepSegment(start: s.startDate, end: s.endDate, stage: stage)
+            if s.sourceRevision.productType?.hasPrefix("Watch") == true { watch.append(segment) } else { others.append(segment) }
         }
+        return SleepSources.merged(watch: watch, others: others, calendar: calendar)
     }
 
     // MARK: - The wider export
@@ -354,8 +374,8 @@ final class HealthStore {
     /// so each is watched. With background delivery on, Apple Health also wakes the app, at most about hourly.
     /// The system is told the work is finished only after `onChange` returns.
     /// `onChange` is told whether it was sleep that arrived, since a night can reach back before today.
+    /// Safe to call again: only what was started before access was asked for, or refused, is asked for again.
     func observeNewReadings(_ onChange: @escaping @MainActor @Sendable (_ sleep: Bool) async -> Void) {
-        guard observers.isEmpty, Self.isAvailable else { return }
         let types: [HKSampleType] = [
             HKQuantityType(.heartRate), HKQuantityType(.heartRateVariabilitySDNN), HKQuantityType(.restingHeartRate),
             HKQuantityType(.respiratoryRate), HKQuantityType(.oxygenSaturation), HKQuantityType(.appleSleepingWristTemperature),
@@ -365,9 +385,18 @@ final class HealthStore {
         // watched only while the app runs, never with background delivery: waking the app for every step would cost
         // battery for nothing the widget needs at once.
         let foregroundOnly: [HKSampleType] = [HKQuantityType(.stepCount), HKQuantityType(.activeEnergyBurned)]
-        for type in types + foregroundOnly {
+        for type in types + foregroundOnly where observers[type] == nil {
             let isSleep = type is HKCategoryType
-            let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, _ in
+            let query = HKObserverQuery(sampleType: type, predicate: nil) { [weak self] query, completion, error in
+                // An error is not a new reading. The system still has to hear that the notice was dealt with.
+                guard error == nil else {
+                    completion()
+                    // A phone set up from a backup remembers being connected, but has not asked for access yet.
+                    if (error as? HKError)?.code == .errorAuthorizationNotDetermined {
+                        Task { @MainActor in self?.startedTooEarly(type, query) }
+                    }
+                    return
+                }
                 // HealthKit's completion handler is not marked Sendable, but it is documented as safe to call
                 // from any thread and is called exactly once here, so handing it to the task is sound.
                 nonisolated(unsafe) let finished = completion
@@ -376,11 +405,20 @@ final class HealthStore {
                     finished()
                 }
             }
-            observers.append(query)
+            observers[type] = query
             store.execute(query)
-            if !foregroundOnly.contains(type) {
-                store.enableBackgroundDelivery(for: type, frequency: .hourly) { _, _ in }
+        }
+        for type in types where delivered.insert(type).inserted {
+            store.enableBackgroundDelivery(for: type, frequency: .hourly) { [weak self] done, _ in
+                if !done { Task { @MainActor in self?.delivered.remove(type) } }
             }
         }
+    }
+
+    private func startedTooEarly(_ type: HKSampleType, _ query: HKObserverQuery) {
+        store.stop(query)
+        guard observers[type] === query else { return }
+        observers[type] = nil
+        delivered.remove(type)
     }
 }

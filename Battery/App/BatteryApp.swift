@@ -11,7 +11,8 @@ struct BatteryApp: App {
         let model = AppModel()
         _model = State(initialValue: model)
         // Registered here, not in a view, so it also runs when Apple Health wakes the app in the background.
-        if !AppModel.demoRequested { model.watchForNewReadings() }
+        // Before access has been asked for it does nothing; connecting registers instead.
+        if !AppModel.demoRequested { Task { await model.watchForNewReadings() } }
     }
 
     var body: some Scene {
@@ -175,7 +176,7 @@ struct FailedView: View {
         } description: {
             Text(message)
         } actions: {
-            Button("Try again") { Task { await model.refresh() } }
+            Button("Try again") { Task { await model.readOrWelcome() } }
                 .buttonStyle(.borderedProminent)
             Button("Use demo data") { model.setDemo(true) }
         }

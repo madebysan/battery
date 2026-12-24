@@ -35,10 +35,7 @@ Those three are the app's own formulas, and a Tuning screen in Settings changes 
 
 Battery has no account, server or analytics. It asks to read a broad range of Apple Health data up front, including measures the screens don't use. You choose which types to allow. Battery writes back only the weight and blood pressure readings you enter or import.
 
-Battery saves daily results and widget data in two files on your iPhone. It asks iOS to exclude both from backups.
-
-- **Daily summaries** include your baselines and 62 days of results for battery, stress, sleep and steps.
-- **The widget snapshot** can include your latest heart rate and weight, today's battery curve, and last night's sleep times and stages. Battery replaces the previous snapshot when it updates, even if you haven't added a widget.
+Battery saves one file of widget data on your iPhone and asks iOS to exclude it from backups. This widget snapshot can include your latest heart rate and weight, today's battery curve, and last night's sleep times and stages. Battery replaces the previous snapshot when it updates, even if you haven't added a widget.
 
 **Settings › Export your data** creates a temporary JSON file. **Settings › Diagnostics › Export this day** shares one day as text. Both open the share sheet so you can choose a destination or cancel. [See what each export includes](docs/how-it-works.md#exports).
 

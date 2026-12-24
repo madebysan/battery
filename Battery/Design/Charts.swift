@@ -147,6 +147,12 @@ struct HalfHour: Identifiable {
 }
 
 extension DayResult {
+    /// The half hour you woke in: the last one mostly asleep before 2 PM, up to the moment the waking level was read.
+    func wakingHalf(in halves: [HalfHour]) -> HalfHour? {
+        guard let wokeAt else { return nil }
+        return halves.prefix(halves.count * 7 / 12).last { $0.asleep && $0.start <= wokeAt }
+    }
+
     var halfHours: [HalfHour] {
         stride(from: 0, to: blocks.count, by: 6).map { HalfHour(blocks[$0..<min($0 + 6, blocks.count)]) }
     }
@@ -295,7 +301,7 @@ struct BatteryDayChart: View {
         let halves = day.halfHours
         let past = halves.filter { !$0.isFuture }
         // The half hour you woke in, and the latest one: the two figures worth writing on the chart.
-        let wake = day.wakeLevel == nil ? nil : past.prefix(halves.count * 7 / 12).last { $0.asleep }
+        let wake = day.wakingHalf(in: halves)
         let latest = past.last
         let picked = capsule(under: pick, in: halves)
         let reading = readout(picked)

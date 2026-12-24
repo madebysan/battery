@@ -418,14 +418,6 @@ struct Scenario {
         let sleep = try #require(s.run().days[10].sleep)
         #expect(sleep.bedtimePts < 10)
     }
-
-    @Test func labelsFollowApplesBands() {
-        #expect(Engine.sleepLabel(100) == "Very high")
-        #expect(Engine.sleepLabel(82) == "High")
-        #expect(Engine.sleepLabel(70) == "OK")
-        #expect(Engine.sleepLabel(50) == "Low")
-        #expect(Engine.sleepLabel(30) == "Very low")
-    }
 }
 
 @Suite struct PressureTests {
@@ -718,6 +710,245 @@ struct Scenario {
         #expect(raw.hr.count == before + 1)
         #expect(raw.sleep.count == nights)
         #expect(raw.to == s.now)
+    }
+}
+
+/// Naps, nights nobody recorded and several apps writing sleep: which of it is the night, and when it ended.
+@Suite struct NapAndSourceTests {
+    private let s = Scenario()
+    /// A stretch on day 10, in hours from its midnight.
+    private func seg(_ from: Double, _ to: Double, _ stage: SleepStage = .core) -> SleepSegment {
+        SleepSegment(start: s.day(10).addingTimeInterval(from * 3600), end: s.day(10).addingTimeInterval(to * 3600), stage: stage)
+    }
+    private func run(_ sleep: [SleepSegment], now: Date? = nil, in s: Scenario? = nil) -> DayResult {
+        let s = s ?? self.s
+        var raw = s.raw()
+        raw.sleep = raw.sleep.filter { RawIndex.wakeDay(for: $0.start, calendar: s.cal) != s.day(10) } + sleep
+        raw.sleep.sort { $0.start < $1.start }
+        return Engine.run(raw: raw, tuning: Scenario.tuning, now: now ?? s.now, calendar: s.cal).days[10]
+    }
+    private func merged(_ watch: [SleepSegment], _ others: [SleepSegment]) -> [SleepSegment] {
+        SleepSources.merged(watch: watch, others: others, calendar: s.cal)
+    }
+    private func hours(_ segments: [SleepSegment]) -> [[Double]] {
+        segments.map { [$0.start.timeIntervalSince(s.day(10)) / 3600, $0.end.timeIntervalSince(s.day(10)) / 3600] }
+    }
+
+    @Test func aNapDoesNotChangeWhenYouWoke() throws {
+        let night = seg(-0.5, 7)
+        let plain = run([night]), napped = run([night, seg(13, 13.5)])
+        let woke = try #require(plain.wakeLevel)
+        // Not to the last decimal: a day with a nap drains a little less, and the usual drain is learned from every day.
+        let level = try #require(napped.wakeLevel)
+        #expect(abs(level - woke) < 0.5)
+        #expect(napped.wokeAt == s.day(10).addingTimeInterval(7 * 3600 - 300))
+        // The nap still charges the battery.
+        #expect(napped.chargedSleep > plain.chargedSleep)
+        // The mark on the chart stays on the half hour the number came from.
+        let mark = try #require(napped.wakingHalf(in: napped.halfHours))
+        #expect(mark.start == s.day(10).addingTimeInterval(6.5 * 3600) && mark.battery == level)
+        #expect(plain.wakingHalf(in: plain.halfHours)?.start == mark.start)
+    }
+
+    @Test func timeRecordedAsAwakeDoesNotJoinANapToTheNight() throws {
+        // Some trackers go on writing "awake" for hours after the night.
+        for (awake, nap) in [(seg(7, 13, .awake), seg(13, 13.5)), (seg(7, 9.6, .awake), seg(10.5, 11))] {
+            #expect(run([seg(-0.5, 7), awake, nap]).wokeAt == s.day(10).addingTimeInterval(7 * 3600 - 300))
+        }
+    }
+
+    @Test func aSleepThatRunsPastNoonIsFollowedOnTheLongDayToo() throws {
+        // The day the clocks go back has 25 hours, and sleep sets the waking level for seven twelfths of it.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let day = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 1)))
+        var raw = RawData(from: day, to: day.addingTimeInterval(25 * 3600))
+        raw.sleep = [(9.0, 14.1), (14.1, 15.5)].map {
+            SleepSegment(start: day.addingTimeInterval($0 * 3600), end: day.addingTimeInterval($1 * 3600), stage: .core)
+        }
+        raw.hr = (0..<300).map { HRBucket(start: day.addingTimeInterval(Double($0) * 300), avg: 60, min: 58, max: 62) }
+        let out = try #require(Engine.run(raw: raw, tuning: Scenario.tuning, now: day.addingTimeInterval(25 * 3600 - 60), calendar: cal).days.first)
+        #expect(out.wokeAt == day.addingTimeInterval(14.5 * 3600))
+    }
+
+    @Test func aSleepThatRunsPastNoonIsFollowedToItsEnd() throws {
+        // Only what began before noon is the night, but the sleep carries on until 1:30 PM.
+        let day = run([seg(9, 11.9), seg(11.9, 12.1, .awake), seg(12.1, 13.5)])
+        #expect(day.wokeAt == s.day(10).addingTimeInterval(13.5 * 3600 - 300))
+        // Some trackers leave a hole in the record where others write "awake".
+        let holed = run([seg(9, 12.5), seg(12.75, 13.5)])
+        #expect(holed.wokeAt == day.wokeAt)
+    }
+
+    @Test func aNightInTwoPartsEndsWithTheSecond() throws {
+        // Up for hours in between, then asleep again before the usual morning, or long enough after it.
+        for second in [seg(6, 9), seg(6.5, 7.5), seg(6.75, 9.25), seg(7.25, 9.75), seg(7.5, 10), seg(9, 12.5)] {
+            #expect(run([seg(-1, 2.5), second]).wokeAt == second.end.addingTimeInterval(-300))
+        }
+        #expect(run([seg(-1, 4), seg(7.25, 9.75)]).wokeAt == s.day(10).addingTimeInterval(9.75 * 3600 - 300))
+        // An hour and a half in the late morning is a nap, even after a short night.
+        #expect(run([seg(2, 6), seg(11, 12.5)]).wokeAt == s.day(10).addingTimeInterval(6 * 3600 - 300))
+        // So are two hours after a full one, and half an hour after five.
+        #expect(run([seg(-0.5, 7), seg(10.5, 12.5)]).wokeAt == s.day(10).addingTimeInterval(7 * 3600 - 300))
+        #expect(run([seg(0, 5), seg(11, 11.5)]).wokeAt == s.day(10).addingTimeInterval(5 * 3600 - 300))
+        // Someone who sleeps like this every night, whose longest stretch ends at 2 AM.
+        var raw = s.raw()
+        raw.sleep = (0..<s.days).flatMap { i in
+            [(-1.5, 2.0), (5.5, 8.5)].map { from, to in
+                SleepSegment(start: s.day(i).addingTimeInterval(from * 3600), end: s.day(i).addingTimeInterval(to * 3600), stage: .core)
+            }
+        }
+        let out = Engine.run(raw: raw, tuning: Scenario.tuning, now: s.now, calendar: s.cal)
+        #expect(out.baselines.wakeRelMin == 120)
+        #expect(out.days[10].wokeAt == s.day(10).addingTimeInterval(8.5 * 3600 - 300))
+    }
+
+    @Test func aNightThatEndedBeforeMidnightKeepsAWakingLevel() throws {
+        // The longest sleep was over by 11 PM; the level comes from the sleep after midnight.
+        let day = run([seg(-5.5, -1), seg(3, 6)])
+        #expect(day.sleep?.wake == s.day(10).addingTimeInterval(-3600))
+        #expect(day.wokeAt == s.day(10).addingTimeInterval(6 * 3600 - 300))
+    }
+
+    @Test(arguments: [12.5, 13, 14]) func anAfternoonNapDoesNotStandInForAMissingNight(_ hour: Double) throws {
+        let missing = run([]), napped = run([seg(hour, hour + 0.5)])
+        #expect(missing.nightEstimated && napped.nightEstimated)
+        #expect(napped.sleep == nil)
+        let level = try #require(napped.wakeLevel), usual = try #require(missing.wakeLevel)
+        #expect(abs(level - usual) < 0.5)
+        let eight = 8 * 12
+        #expect(abs(napped.blocks[eight].battery - missing.blocks[eight].battery) < 0.5)
+        // The guessed night is when you woke, for the number and for the mark on the chart.
+        let woke = try #require(napped.wokeAt), mark = try #require(napped.wakingHalf(in: napped.halfHours))
+        #expect(woke == missing.wokeAt && woke == s.day(10).addingTimeInterval(7 * 3600 - 300))
+        #expect(mark.start == s.day(10).addingTimeInterval(6.5 * 3600))
+    }
+
+    @Test func sleepingThroughTheDayIsNotAMissingNight() {
+        // To bed after noon: too late to be scored as that day's night, and far too long to be a nap.
+        for slept in [run([seg(13, 21)]), run([seg(12.5, 18.5)])] {
+            #expect(slept.sleep == nil && !slept.nightEstimated)
+        }
+        // The same when a watch writes it in stages, which carry on after 6 PM.
+        for from in [13.0, 15.5, 17] {
+            let staged = (0..<12).map { seg(from + Double($0) / 2, from + Double($0) / 2 + 0.4) }
+            let slept = run(staged)
+            #expect(slept.sleep == nil && !slept.nightEstimated)
+        }
+        // A nap that ends well before bedtime stays a nap, however long the night after it.
+        #expect(run([seg(16, 16.5), seg(22, 30)]).nightEstimated)
+        // Someone who always sleeps from 11:30 AM to 7 PM, on a day it began later and was an hour shorter.
+        var byDay = Scenario()
+        byDay.bedHour = { _ in 35.5 }
+        let shorter = run([seg(12.25, 18.75)], in: byDay)
+        #expect(shorter.sleep == nil && !shorter.nightEstimated)
+    }
+
+    @Test(arguments: [("America/New_York", 11, 1), ("America/New_York", 3, 14), ("Asia/Tokyo", 11, 1)])
+    func aSegmentMakesANightExactlyWhenTheDayGetsASleepScore(_ zone: String, _ month: Int, _ dayOfMonth: Int) throws {
+        // Every start through the day, on a day the clocks go back, one they go forward, and a plain one.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(identifier: zone))
+        let day = try #require(cal.date(from: DateComponents(year: 2026, month: month, day: dayOfMonth)))
+        for quarter in -32..<104 {
+            let start = day.addingTimeInterval(Double(quarter) * 900)
+            for stage in [SleepStage.core, .awake, .inBed] {
+                let one = SleepSegment(start: start, end: start.addingTimeInterval(1800), stage: stage)
+                var raw = RawData(from: day, to: day)
+                raw.sleep = [one]
+                let idx = RawIndex(raw, tuning: Tuning(), calendar: cal)
+                let scored = Engine.computeSleep(day: day, idx: idx, t: Tuning(), priorBeds: []) != nil
+                #expect(scored == (RawIndex.nightDay(of: one, calendar: cal) == day))
+                #expect(scored == idx.nightsWithData.contains(day))
+            }
+        }
+    }
+
+    @Test func aWatchNapDoesNotEraseTheNightAnotherSourceRecorded() {
+        let ring = seg(-0.5, 7, .unspecified)
+        // At 2 PM, and at 11 AM, which is early enough to be a night by itself.
+        #expect(hours(merged([seg(14, 14.5)], [ring])) == [[-0.5, 7], [14, 14.5]])
+        #expect(hours(merged([seg(11, 11.5)], [ring])) == [[-0.5, 7], [11, 11.5]])
+        #expect(run(merged([seg(11, 11.5)], [ring])).sleep?.asleepMin == 450)
+        // One in the evening and one in the morning, either side of the night.
+        #expect(hours(merged([seg(-5, -4.5), seg(10, 10.5)], [ring])) == [[-5, -4.5], [-0.5, 7], [10, 10.5]])
+        // The night comes through with its score, whichever nap the watch saw.
+        #expect(run(merged([seg(14, 14.5)], [ring])).sleep?.score == run([ring]).sleep?.score)
+    }
+
+    @Test func aWatchNapInsideASleepThatRunsPastNoonLeavesItWhole() {
+        // The ring has 10 AM to 5 PM as one stretch, and the watch was worn for half an hour of it after noon.
+        let ring = seg(10, 17, .unspecified)
+        let day = run(merged([seg(12.5, 13)], [ring]))
+        #expect(day.sleep?.asleepMin == 420 && !day.nightEstimated)
+        #expect(day.sleep?.score == run([ring]).sleep?.score)
+    }
+
+    @Test func aNightTheWatchRecordedIsTheWatchesAlone() {
+        let watch = [seg(-0.4, 3), seg(3, 3.5, .awake), seg(3.5, 6.9, .deep)]
+        // A ring's longer version of the night, its nap that afternoon and one at 10 AM.
+        let ring = [seg(-0.6, 7.2, .unspecified), seg(10, 10.5, .unspecified), seg(14, 14.5, .unspecified)]
+        #expect(hours(merged(watch, ring)) == hours(watch))
+        // A long time awake the watch saw is not sleep it missed.
+        let restless = [seg(-0.5, 1), seg(1, 5.5, .awake), seg(5.5, 7)]
+        #expect(hours(merged(restless, [seg(-0.5, 7, .unspecified)])) == hours(restless))
+    }
+
+    @Test func sleepingByDayWithTwoSourcesIsTheWatchesToo() {
+        let watch = [seg(12.6, 15), seg(15, 15.5, .awake), seg(15.5, 19.8)]
+        #expect(hours(merged(watch, [seg(12.5, 20, .unspecified)])) == hours(watch))
+        // The other source has it beginning just before noon, the watch just after.
+        #expect(hours(merged([seg(12.1, 19)], [seg(11.9, 19, .unspecified)])) == [[12.1, 19]])
+    }
+
+    @Test func timeInBedOrAwakeAloneIsNotANightOnTheWatch() {
+        let ring = seg(-0.5, 7, .unspecified)
+        let kept = merged([seg(-1, 7.5, .inBed), seg(2, 2.1, .awake)], [ring])
+        #expect(run(kept).sleep?.asleepMin == 450)
+    }
+
+    @Test func aNapTwoSourcesSawIsCountedOnce() {
+        let ring = [seg(-0.5, 7, .unspecified), seg(14, 15, .unspecified)]
+        #expect(hours(merged([seg(14, 15)], ring)) == [[-0.5, 7], [14, 15]])
+        // Where they differ, the other source only adds the time the watch did not cover.
+        #expect(hours(merged([seg(14.25, 14.75)], ring)) == [[-0.5, 7], [14, 14.25], [14.25, 14.75], [14.75, 15]])
+        // A watch put on in the small hours: the rest of the night comes from the ring.
+        #expect(hours(merged([seg(5, 7)], [ring[0]])) == [[-0.5, 5], [5, 7]])
+    }
+
+    @Test func nightsWithoutAWatchAreLeftAsTheyAre() {
+        let others = [seg(-0.5, 7, .inBed), seg(-0.4, 6.9, .unspecified), seg(-0.3, 6, .core), seg(14, 14.5)]
+        #expect(hours(merged([], others)) == hours(others))
+        // The watch's night on one day says nothing about the next.
+        let nextNight = seg(23, 30, .unspecified)
+        #expect(hours(merged([seg(-0.5, 7)], [nextNight])) == [[-0.5, 7], [23, 30]])
+    }
+
+    @Test func theQuickReadSwapsInTheWholeNight() {
+        // The full read chose the ring for a night that began before midnight; then the watch hands its own over.
+        var raw = s.raw()
+        raw.sleep = [seg(-24.5, -17), seg(-0.5, -0.1, .unspecified), seg(0.1, 7, .unspecified)]
+        var part = RawData(from: s.day(10), to: s.day(10).addingTimeInterval(9 * 3600))
+        part.sleep = [seg(-0.6, -0.2), seg(0, 6.9)]
+        raw.replace(from: s.day(10), with: part)
+        #expect(hours(raw.sleep) == [[-24.5, -17], [-0.6, -0.2], [0, 6.9]])
+    }
+
+    @Test func theSameDaysScoreTheSameInAnyTimeZone() throws {
+        func days(_ zone: String) throws -> [DayResult] {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = try #require(TimeZone(identifier: zone))
+            // Four weeks with no clock change in either place.
+            let now = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 15, minute: 30)))
+            return Engine.run(raw: DemoData.make(days: 28, now: now, calendar: cal), tuning: Tuning(), now: now, calendar: cal).days
+        }
+        let here = try days("America/New_York"), there = try days("Asia/Tokyo")
+        #expect(here.count == 28 && there.count == 28)
+        for (a, b) in zip(here, there) {
+            #expect(a.day != b.day)
+            #expect(abs(a.batteryNow - b.batteryNow) < 0.001 && abs((a.wakeLevel ?? -1) - (b.wakeLevel ?? -1)) < 0.001)
+            #expect(a.sleep?.score == b.sleep?.score && a.stressAvg == b.stressAvg)
+        }
     }
 }
 
@@ -1078,6 +1309,29 @@ struct Scenario {
             Nudge.Message(title: "A tiring day with high stress", body: "Your battery is at 32, down 54 since waking. Your stress averaged 30, with 1h 50m in the high zone."))
     }
 
+    @Test func theEveningOneIsLeftWaitingOnlyWhenItIsDue() throws {
+        let day = today(), tuning = Tuning(), base = Baselines()
+        // Half past seven in the evening.
+        let now = cal.startOfDay(for: morning).addingTimeInterval(19.5 * 3600)
+        func plan(_ day: DayResult?, on: Bool = true, allowed: Bool = true, at hour: Int = 21) -> (message: Nudge.Message, at: Date)? {
+            Nudge.eveningToSchedule(day, isOn: on, isAllowed: allowed, minutes: hour * 60, now: now, baselines: base, tuning: tuning, calendar: cal)
+        }
+        let due = try #require(plan(day))
+        #expect(due.message == Nudge.evening(day, baselines: base, tuning: tuning))
+        #expect(cal.dateComponents([.day, .hour, .minute], from: due.at) == DateComponents(day: 19, hour: 21, minute: 0))
+        // Moved to an hour that has passed, the one set for later must not stay.
+        #expect(plan(day, at: 19) == nil)
+        #expect(plan(day, on: false) == nil)
+        #expect(plan(day, allowed: false) == nil)
+        #expect(plan(nil) == nil)
+        var yesterday = day
+        yesterday.isToday = false
+        #expect(plan(yesterday) == nil)
+        var unknown = day
+        unknown.batteryKnown = false
+        #expect(plan(unknown) == nil)
+    }
+
     @Test func highStressNeedsHalfAnHourAndRespectsTheGap() {
         var d = today()
         let now = morning.addingTimeInterval(4 * 3600)
@@ -1170,7 +1424,6 @@ struct Scenario {
         archive.events["AppleStandHour"] = HealthArchive.Series(unit: "count, min", kind: "events", columns: ["day", "count", "minutes"], rows: [[1_797_000_000, 12, 720]])
         #expect(archive.fileName.hasPrefix("battery-export-health-year-") && archive.fileName.hasSuffix(".json"))
         #expect(HealthArchive.name("HKQuantityTypeIdentifierStepCount") == "StepCount")
-        #expect(archive.size.measures == 2 && archive.size.rows == 2)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let back = try decoder.decode(HealthArchive.self, from: archive.json())

@@ -88,11 +88,27 @@ nonisolated extension RawData {
         wristTemp = wristTemp.filter { $0.date < start } + part.wristTemp.filter { $0.date >= start }
         weight = weight.filter { $0.date < start } + part.weight.filter { $0.date >= start }
         pressure = pressure.filter { $0.date < start } + part.pressure.filter { $0.date >= start }
-        // Sleep and workouts can begin before `start` and run past it; those come back in the fresh read.
-        sleep = sleep.filter { $0.end <= start } + part.sleep.filter { $0.end > start }
+        // A night begins the evening before, and its sources are chosen for the night as a whole, so it is swapped whole.
+        let evening = RawIndex.nightWindow(start).lowerBound
+        sleep = sleep.filter { $0.start < evening } + part.sleep.filter { $0.start >= evening }
+        // Workouts can begin before `start` and run past it; those come back in the fresh read.
         workouts = workouts.filter { $0.end <= start } + part.workouts.filter { $0.end > start }
         latestHR = part.latestHR ?? latestHR
         to = part.to
+    }
+
+    /// Adds an entry made by hand and moves the end forward to include it. False when it is already there.
+    mutating func add(weight entry: PointSample) -> Bool {
+        guard !weight.contains(where: { abs($0.date.timeIntervalSince(entry.date)) < 1 }) else { return false }
+        weight.append(entry)
+        to = max(to, entry.date)
+        return true
+    }
+
+    mutating func add(pressure entry: PressureReading) -> Bool {
+        guard !pressure.contains(where: { abs($0.date.timeIntervalSince(entry.date)) < 1 }) else { return false }
+        pressure.append(entry)
+        return true
     }
 }
 
@@ -235,6 +251,8 @@ nonisolated struct DayResult: Sendable, Identifiable {
     var batteryStart: Double
     var batteryNow: Double
     var wakeLevel: Double?
+    /// The 5-minute block `wakeLevel` was read from, for the mark on the battery chart.
+    var wokeAt: Date?
     var batteryLow: Double
     var chargedSleep: Double = 0
     var chargedRest: Double = 0
@@ -288,16 +306,6 @@ nonisolated struct DayResult: Sendable, Identifiable {
     var id: Date { day }
     var scoredMin: Double { lowMin + medMin + highMin }
     var totalDrain: Double { drainedStress + drainedActivity + drainedIdle }
-}
-
-/// What is kept on disk between launches: computed results only, never raw readings.
-nonisolated struct DaySummary: Codable, Sendable {
-    var day: Date
-    var batteryEnd: Double
-    var wakeLevel: Double?
-    var stressAvg: Int?
-    var sleepScore: Int?
-    var steps: Double
 }
 
 nonisolated struct UsualRange: Codable, Sendable, Equatable {

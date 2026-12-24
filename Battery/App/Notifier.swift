@@ -35,10 +35,16 @@ final class Notifier {
     func update(today: DayResult?, baselines: Baselines, tuning: Tuning, morning: Bool, evening: Bool, stress: Bool, tips: Bool,
                 eveningAt: Int = Notifier.eveningDefault, stressNeeded: Double = Nudge.highMinutes,
                 now: Date = .now, calendar: Calendar) async {
-        guard let today, today.isToday, morning || evening || stress || tips, await isAllowed() else {
-            if !evening { center.removePendingNotificationRequests(withIdentifiers: [Self.eveningID]) }
-            return
+        let allowed = await isAllowed()
+        // The evening one is set ahead of time and rewritten on every read, so when its hour comes it carries
+        // the latest numbers the app had. Whenever there is none to set, one left from before is taken back.
+        if let (message, at) = Nudge.eveningToSchedule(today, isOn: evening, isAllowed: allowed, minutes: eveningAt, now: now,
+                                                       baselines: baselines, tuning: tuning, calendar: calendar) {
+            await post(message, id: Self.eveningID, at: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: at))
+        } else {
+            center.removePendingNotificationRequests(withIdentifiers: [Self.eveningID])
         }
+        guard let today, today.isToday, allowed else { return }
         if morning, Nudge.morningIsDue(today, now: now, lastSent: defaults.object(forKey: Self.morningSent) as? Date, calendar: calendar),
            let message = Nudge.morning(today, baselines: baselines, tuning: tuning) {
             defaults.set(now, forKey: Self.morningSent)
@@ -60,14 +66,6 @@ final class Notifier {
             defaults.set(now, forKey: Self.tipSent)
             defaults.set(now, forKey: Self.lastNow)
             await post(message, id: "battery.tip", at: nil)
-        }
-        // The evening one is set ahead of time and rewritten on every read, so when its hour comes it carries
-        // the latest numbers the app had. Past its hour there is nothing left to set for today.
-        if evening, let at = calendar.date(bySettingHour: eveningAt / 60, minute: eveningAt % 60, second: 0, of: now), at > now,
-           let message = Nudge.evening(today, baselines: baselines, tuning: tuning) {
-            await post(message, id: Self.eveningID, at: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: at))
-        } else if !evening {
-            center.removePendingNotificationRequests(withIdentifiers: [Self.eveningID])
         }
     }
 

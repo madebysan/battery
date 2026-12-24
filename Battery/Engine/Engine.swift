@@ -15,8 +15,11 @@ nonisolated struct RawIndex {
     let workout: Set<Int>
     /// The blocks after a workout while heart rate comes down: not scored as stress, and not charged as exercise.
     let settling: Set<Int>
-    /// Wake days that have at least one asleep segment.
+    /// Wake days whose night was recorded (`nightDay`). An afternoon nap is not one: the night before it is still missing.
     let nightsWithData: Set<Date>
+    /// Minutes of sleep that began on the afternoon of a wake day, followed to its end: naps, and the main sleep of
+    /// someone who goes to bed after noon.
+    let daySleep: [Date: Double]
 
     static func key(_ date: Date) -> Int {
         Int((date.timeIntervalSinceReferenceDate / blockSeconds).rounded(.down))
@@ -31,6 +34,22 @@ nonisolated struct RawIndex {
         calendar.startOfDay(for: date.addingTimeInterval(6 * 3600))
     }
 
+    /// Falling asleep again within this long is still the same sleep.
+    static let sameSleep: TimeInterval = 3600
+
+    /// When sleep must begin to be the night that ends on `day`: from 6 PM the evening before until noon.
+    static func nightWindow(_ day: Date) -> Range<Date> {
+        day.addingTimeInterval(-6 * 3600)..<day.addingTimeInterval(12 * 3600)
+    }
+
+    /// The day whose night this segment is part of. Nil when it makes no night: not asleep, or begun in the afternoon.
+    /// A day has a sleep score exactly when one of its segments passes this.
+    static func nightDay(of seg: SleepSegment, calendar: Calendar) -> Date? {
+        guard seg.stage.isAsleep, seg.end > seg.start else { return nil }
+        let day = wakeDay(for: seg.start, calendar: calendar)
+        return nightWindow(day).contains(seg.start) ? day : nil
+    }
+
     init(_ raw: RawData, tuning: Tuning, calendar: Calendar) {
         self.raw = raw
         hr = Dictionary(raw.hr.map { (Self.key($0.start), $0) }, uniquingKeysWith: { a, _ in a })
@@ -41,7 +60,7 @@ nonisolated struct RawIndex {
         var stage: [Int: SleepStage] = [:]
         var nights: Set<Date> = []
         for seg in raw.sleep where seg.stage != .inBed {
-            if seg.stage.isAsleep { nights.insert(Self.wakeDay(for: seg.start, calendar: calendar)) }
+            if let night = Self.nightDay(of: seg, calendar: calendar) { nights.insert(night) }
             guard seg.end > seg.start else { continue }
             for k in Self.key(seg.start)...Self.key(seg.end) {
                 let m = Self.mid(k)
@@ -55,6 +74,22 @@ nonisolated struct RawIndex {
         }
         self.stage = stage
         nightsWithData = nights
+        var daySleep: [Date: Double] = [:]
+        var current: (day: Date, end: Date)?
+        for seg in raw.sleep.filter({ $0.stage.isAsleep && $0.end > $0.start }).sorted(by: { $0.start < $1.start }) {
+            if Self.nightDay(of: seg, calendar: calendar) == nil {
+                let day = Self.wakeDay(for: seg.start, calendar: calendar)
+                if current?.day != day { current = (day, max(seg.start, current?.end ?? seg.start)) }
+            } else if let last = current, seg.start > last.end.addingTimeInterval(Self.sameSleep) {
+                current = nil
+            }
+            // A sleep recorded in stages goes on past 6 PM, where its later stages would count as the next night's.
+            guard let last = current else { continue }
+            // Two sources can overlap, so only the time after what is already counted is added.
+            daySleep[last.day, default: 0] += max(0, seg.end.timeIntervalSince(max(seg.start, last.end)) / 60)
+            current?.end = max(last.end, seg.end)
+        }
+        self.daySleep = daySleep
 
         var workout: Set<Int> = [], settling: Set<Int> = []
         for w in raw.workouts where w.end > w.start {
@@ -64,6 +99,55 @@ nonisolated struct RawIndex {
         }
         self.workout = workout
         self.settling = settling.subtracting(workout)
+    }
+}
+
+/// Several apps can write the same sleep to Apple Health. This makes one set of it, so nothing is counted twice.
+nonisolated enum SleepSources {
+    /// Decided day by day. Where the Apple Watch recorded the night, only the watch counts, naps included. Where it did
+    /// not (it was charging, or it only saw a nap), the other sources stay, less the time the watch covers itself.
+    /// A day on which no source has a night is judged by all its sleep, so sleeping by day is not counted twice either.
+    static func merged(watch: [SleepSegment], others: [SleepSegment], calendar: Calendar) -> [SleepSegment] {
+        func day(_ seg: SleepSegment) -> Date { RawIndex.wakeDay(for: seg.start, calendar: calendar) }
+        let watchDays = Dictionary(grouping: watch, by: day)
+        var out = watch
+        for (day, segments) in Dictionary(grouping: others, by: day) {
+            guard let seen = watchDays[day] else { out += segments; continue }
+            func isNight(_ seg: SleepSegment) -> Bool { RawIndex.nightDay(of: seg, calendar: calendar) != nil }
+            let anyNight = (seen + segments).contains(where: isNight)
+            func main(_ all: [SleepSegment]) -> [SleepSegment] { asleep(anyNight ? all.filter(isNight) : all) }
+            let recorded = minutes(main(seen))
+            // Time in bed or awake alone says nothing about a night, so then only sleep is taken out of the others.
+            let covered = recorded > 0 ? Engine.resolved(seen) : asleep(seen)
+            // A watch put on for a morning nap has a "night" too. It missed the real one when another source has more
+            // sleep the watch knows nothing of than the watch recorded, and more than the two have in common.
+            let theirs = main(segments), missed = minutes(without(covered, in: theirs))
+            guard missed > max(recorded, minutes(theirs) - missed) else { continue }
+            for seg in segments {
+                let left = without(covered, in: [seg])
+                // Cut in the afternoon, a sleep that ran past noon would lose its end, because what is left there no longer
+                // begins at night. It stays whole; the sleep score lays the two sources over each other.
+                out += isNight(seg) && !left.allSatisfy(isNight) ? [seg] : left
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    private static func asleep(_ segments: [SleepSegment]) -> [SleepSegment] { Engine.resolved(segments.filter(\.stage.isAsleep)) }
+    private static func minutes(_ segments: [SleepSegment]) -> Double { segments.reduce(0) { $0 + $1.minutes } }
+
+    /// `segments` with the stretches in `covered` (in order, not overlapping) cut out. Time in bed is left whole: no formula reads it.
+    private static func without(_ covered: [SleepSegment], in segments: [SleepSegment]) -> [SleepSegment] {
+        segments.flatMap { seg -> [SleepSegment] in
+            guard seg.stage != .inBed else { return [seg] }
+            var left: [SleepSegment] = [], from = seg.start
+            for c in covered where c.end > from && c.start < seg.end {
+                if c.start > from { left.append(SleepSegment(start: from, end: c.start, stage: seg.stage)) }
+                from = c.end
+            }
+            if from < seg.end { left.append(SleepSegment(start: from, end: seg.end, stage: seg.stage)) }
+            return left
+        }
     }
 }
 
@@ -246,9 +330,12 @@ nonisolated enum Engine {
             let wake = wakeDay.addingTimeInterval(base.wakeRelMin * 60)
             // Only once the night is clearly over, so an evening still in progress is not guessed.
             guard wake > bed, now > wake.addingTimeInterval(3 * 3600) else { return nil }
+            // Hours of sleep after noon are no nap: they were that day's sleep, and nothing is missing.
+            guard (idx.daySleep[wakeDay] ?? 0) < t.nightGapMin else { return nil }
             return bed..<wake
         }
-        if let night = typicalNight(wakeDay: day) { estimated.append(night); r.nightEstimated = true }
+        let guessed = typicalNight(wakeDay: day)
+        if let guessed { estimated.append(guessed); r.nightEstimated = true }
         if let night = typicalNight(wakeDay: dayEnd) { estimated.append(night) }
 
         // The night is scored first: how restoring it was sets how much of its sleep charges the battery.
@@ -264,7 +351,10 @@ nonisolated enum Engine {
         var cooldown = 0
         var stressBlocks: [(value: Double, at: Date)] = []
         var hourMin = [Double?](repeating: nil, count: 24), hourMax = [Double?](repeating: nil, count: 24)
-        var lastSleepIndex: Int?
+        // The last sleep before 2 PM, and the last that belongs to the night: a nap at 1 PM is not when you woke.
+        var lastSleepIndex: Int?, lastNightIndex: Int?
+        let nightEnd = r.sleep.map { ($0.wake, $0.asleepMin) } ?? guessed.map { ($0.upperBound, $0.upperBound.timeIntervalSince($0.lowerBound) / 60) }
+        let woke = nightEnd.map { wakingTime(from: $0.0, asleepMin: $0.1, day: day, idx: idx, base: base, t: t) }
         // The latest still block that had a real reading. A watch at rest often skips a 5-minute block,
         // so that reading stands in for the next `carryBlocks` blocks instead of counting them as "watch off".
         var lastStill: (index: Int, hr: Double)?
@@ -334,7 +424,10 @@ nonisolated enum Engine {
                 cooldown = 0
                 calmRun = 0
                 // Only morning sleep sets the wake level; sleep after 2 PM belongs to tomorrow's night.
-                if i < n * 7 / 12 { lastSleepIndex = i }
+                if i < n * 7 / 12 {
+                    lastSleepIndex = i
+                    if let woke, start < woke { lastNightIndex = i }
+                }
             } else if idx.workout.contains(k) || steps >= t.activitySteps || kcal >= t.activityKcal {
                 b.kind = .activity
                 delta = -(t.activityDrain + t.kcalDrain * kcal) * base.drainScale * slow
@@ -425,7 +518,10 @@ nonisolated enum Engine {
             (r.drainedIdle, r.drainedStress, r.drainedActivity, r.chargedSleep, r.chargedRest, r.restMin) = (0, 0, 0, 0, 0, 0)
         }
         // A waking level from a guessed night on an empty day is not a reading, so it stays out of "your usual".
-        if let i = lastSleepIndex, r.hasReadings || r.isToday { r.wakeLevel = r.blocks[i].battery }
+        if let i = lastNightIndex ?? lastSleepIndex, r.hasReadings || r.isToday {
+            r.wakeLevel = r.blocks[i].battery
+            r.wokeAt = r.blocks[i].start
+        }
         r.hrHourly = (0..<24).map { h in
             guard let lo = hourMin[h], let hi = hourMax[h] else { return nil }
             return HourRange(min: lo, max: hi)
@@ -490,10 +586,10 @@ nonisolated enum Engine {
 
     /// The main sleep that ends on `day`, scored on Apple's split: 50 duration, 30 bedtime, 20 interruptions.
     static func computeSleep(day: Date, idx: RawIndex, t: Tuning, priorBeds: [Double], base: Baselines? = nil) -> SleepResult? {
-        let from = day.addingTimeInterval(-6 * 3600), to = day.addingTimeInterval(12 * 3600)
+        let begins = RawIndex.nightWindow(day)
         // Two sources can describe the same night (a ring and an app, say). Laid over each other they are
         // resolved into one line of stages first, or the time asleep would be counted once per source.
-        let window = resolved(idx.raw.sleep.filter { $0.start >= from && $0.start < to && $0.end > $0.start })
+        let window = resolved(idx.raw.sleep.filter { begins.contains($0.start) && $0.end > $0.start })
         let asleep = window.filter(\.stage.isAsleep).sorted { $0.start < $1.start }
         guard !asleep.isEmpty else { return nil }
 
@@ -563,6 +659,28 @@ nonisolated enum Engine {
         return result
     }
 
+    /// When you woke for good, given the end of the night's longest stretch (or of the guessed night) and the minutes
+    /// asleep in it. Falling asleep again within the hour is still that sleep, which also follows a day sleeper past noon.
+    /// After a longer time awake, sleep is the rest of the night when it begins before your usual morning, or before noon
+    /// and is long for a nap: half as long as the night was, or `nightGapMin`. Anything else is a nap.
+    private static func wakingTime(from nightEnd: Date, asleepMin: Double, day: Date, idx: RawIndex, base: Baselines, t: Tuning) -> Date {
+        let noon = RawIndex.nightWindow(day).upperBound
+        // Someone who always sleeps in two parts has a usual wake time in the middle of the night, so not before the default.
+        let morning = min(noon, day.addingTimeInterval(max(base.wakeRelMin, Baselines().wakeRelMin) * 60))
+        var stretches = [(start: nightEnd, end: nightEnd, asleep: 0.0)]
+        // 15 hours is far enough on the day the clocks go back, which has 25; the caller has its own limit.
+        // Only sleep joins two stretches: a tracker may write "awake" for hours between the night and a nap.
+        let after = idx.raw.sleep.filter { $0.end > nightEnd && $0.start < day.addingTimeInterval(15 * 3600) }
+        for seg in resolved(after) where seg.stage.isAsleep {
+            if seg.start > stretches[stretches.count - 1].end.addingTimeInterval(RawIndex.sameSleep) { stretches.append((seg.start, seg.start, 0)) }
+            stretches[stretches.count - 1].end = max(stretches[stretches.count - 1].end, seg.end)
+            stretches[stretches.count - 1].asleep += seg.minutes
+        }
+        let long = min(t.nightGapMin, asleepMin / 2)
+        let last = stretches.last { $0.start <= nightEnd || $0.start < morning || ($0.start < noon && $0.asleep >= long) }
+        return last?.end ?? nightEnd
+    }
+
     /// Up to 20 points for how restoring the night was, against your own usual: ten for the share of it in deep sleep,
     /// five for overnight HRV, five for sleeping heart rate. A part with nothing to judge by gives half its points.
     static func restorePoints(deepShare: Double?, hrv: Double?, sleepingHR: Double?, base: Baselines?) -> Double {
@@ -603,16 +721,6 @@ nonisolated enum Engine {
             }
         }
         return out
-    }
-
-    static func sleepLabel(_ score: Int) -> String {
-        switch score {
-        case 96...: "Very high"
-        case 81...: "High"
-        case 61...: "OK"
-        case 41...: "Low"
-        default: "Very low"
-        }
     }
 
     /// A word for one part of the sleep score, from the share of its points it earned. The parts have
